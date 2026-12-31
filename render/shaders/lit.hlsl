@@ -107,6 +107,7 @@ cbuffer Material : register(b1, space3) {
 
 cbuffer Lights : register(b2, space3) { Lamps lamps; };
 #include "lamps.hlsli"
+#include "wet.hlsli"
 
 #ifdef RAYS
 #include "rays.hlsli"
@@ -393,12 +394,13 @@ float4 fs_main(VOut i, bool front : SV_IsFrontFace) : SV_Target0 {
     dn[0] = ddx(n); dn[1] = ddy(n);
     dp[0] = ddx(i.world); dp[1] = ddy(i.world);
 #endif
-    if (kind.w > 0.5 && !leaf) color = living_light(c.rgb, metal, rough, skin, f.a, bump(n, i.world, i.uv), n, v, lit);
-    else color = real_light(kind.y > 0.5 ? to_linear(c.rgb) : c.rgb, metal, rough, bump(n, i.world, i.uv), v, lit, start, i.clip.xy);
-    float3 own = kind.y > 0.5 ? to_linear(c.rgb) : c.rgb;
+    float3 own = kind.y > 0.5 ? to_linear(c.rgb) : c.rgb, fine = bump(n, i.world, i.uv);
+    if (kind.w < 0.5) make_wet(i.world, away, n, kind.x > 1.5, fine, own, metal, rough);
+    if (kind.w > 0.5 && !leaf) color = living_light(c.rgb, metal, rough, skin, f.a, fine, n, v, lit);
+    else color = real_light(own, metal, rough, fine, v, lit, start, i.clip.xy);
     if (leaf) color += own * float3(1.0, 0.85, 0.45) * (saturate(dot(-n, sun.xyz) * 0.7 + 0.3) * lit * power.x * 0.55) * sun_color(sun.y);
     if (kind.w > 0.5) color += own * (1.0 - metal * 0.7) * lamp_light(i.world, n, leaf || skin > 0.5 ? 0.4 : 0.1);
-    else color += lamp_shine(i.world, n, bump(n, i.world, i.uv), v, own, metal, rough, 0.1);
+    else color += lamp_shine(i.world, n, fine, v, own, metal, rough, 0.1);
     // Far things take the colour of the air near the horizon.
     float3 air = -v;
     air.y = max(air.y, 0.03);

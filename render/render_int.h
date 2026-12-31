@@ -76,5 +76,6 @@ uint8_t *lock_save(const uint8_t *data, size_t size, size_t *out_size);
 uint8_t *unlock_save(uint8_t *all, size_t *size);
 int32_t render_finished(void);
 bool find_file(const uint8_t *path, size_t len, char *name, size_t name_cap, char *full, size_t full_cap);
+bool picture_size(const void *file, size_t size, int *w, int *h);
 // A picture file held in memory, as 4 bytes a pixel, no larger than `most` either way. SDL_free it.
 uint8_t *decode_picture(const void *file, size_t size, int most, int *w, int *h);

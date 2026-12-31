@@ -699,3 +699,234 @@ uint32_t render_model_file(const uint8_t *path, size_t len, float height) {
     M.all[M.count] = m;
     return ++M.count;
 }
+
+// ---- Checking ----
+
+typedef struct { char *text; size_t len, cap; } Report;
+
+// Adds a line. It begins with "!" for what is wrong, "?" for what is worth a look, and "-" for facts.
+static void SDL_PRINTF_VARARG_FUNC(2) report(Report *r, SDL_PRINTF_FORMAT_STRING const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    int n = SDL_vsnprintf(r->text + r->len, r->cap - r->len, fmt, args);
+    va_end(args);
+    if (n > 0 && r->len + (size_t)n + 2 < r->cap) {
+        r->len += (size_t)n;
+        r->text[r->len++] = '\n';
+    }
+    r->text[r->len] = 0;
+}
+
+static const char *called(const char *name, const char *otherwise) { return name && name[0] ? name : otherwise; }
+
+// Looks at one picture without unpacking it. `memory` counts what it takes on the graphics card.
+static void check_picture(Report *r, const cgltf_image *image, const char *folder, int most, size_t *memory) {
+    const char *name = called(image->name, called(image->uri && SDL_strncmp(image->uri, "data:", 5) != 0 ? image->uri : NULL, "without a name"));
+    const void *file = NULL;
+    void *loaded = NULL;
+    size_t size = 0;
+    if (image->buffer_view) {
+        file = cgltf_buffer_view_data(image->buffer_view);
+        size = image->buffer_view->size;
+    } else if (image->uri && SDL_strncmp(image->uri, "data:", 5) == 0) {
+        report(r, "! The picture \"%s\" is written inside the text of the file. Export as .glb, or with the pictures beside it", name);
+        return;
+    } else if (image->uri) {
+        char path[1024];
+        SDL_snprintf(path, sizeof path, "%s%s", folder, image->uri);
+        file = loaded = load_file(path, &size);
+    }
+    int w = 0, h = 0;
+    if (!file) report(r, "! The picture \"%s\" is missing", name);
+    else if (!picture_size(file, size, &w, &h)) report(r, "! The picture \"%s\" is not a PNG or JPG that the engine can read. Save it as one of those", name);
+    else {
+        if (SDL_max(w, h) > most) report(r, "? The picture \"%s\" is %d x %d. The engine makes it smaller, to at most %d, so a smaller one loads faster and looks the same", name, w, h, most);
+        while (w > most || h > most) w = SDL_max(w / 2, 1), h = SDL_max(h / 2, 1);
+        *memory += (size_t)w * (size_t)h * 4 * 4 / 3;
+    }
+    SDL_free(loaded);
+}
+
+static void check_materials(Report *r, const cgltf_data *d, const char *folder) {
+    size_t memory = 0;
+    int most = d->skins_count ? MAX_CHARACTER_PICTURE : MAX_PICTURE;
+    for (size_t i = 0; i < d->images_count; i++) check_picture(r, &d->images[i], folder, most, &memory);
+    for (size_t i = 0; i < d->textures_count; i++) if (!d->textures[i].image) {
+        report(r, "! It has pictures in a packed kind (%s), which the engine cannot read. Export with PNG or JPG", d->textures[i].has_webp ? "WebP" : d->textures[i].has_basisu ? "KTX2" : "unknown");
+        break;
+    }
+    for (size_t i = 0; i < d->materials_count; i++) {
+        const cgltf_material *m = &d->materials[i];
+        const char *name = called(m->name, "without a name");
+        if (!m->has_pbr_metallic_roughness) {
+            if (!m->unlit) report(r, "? The material \"%s\" does not say how metallic and rough it is, so it is dull", name);
+            continue;
+        }
+        const cgltf_pbr_metallic_roughness *pbr = &m->pbr_metallic_roughness;
+        // Leaving both numbers out means fully metallic, which is hardly ever meant.
+        if (!m->unlit && pbr->metallic_factor >= 0.99f && !pbr->metallic_roughness_texture.texture && pbr->roughness_factor >= 0.99f)
+            report(r, "? The material \"%s\" is fully metallic and fully rough, which looks nearly black. Set metallic to 0 unless it is bare metal", name);
+        if (m->emissive_texture.texture) report(r, "? The material \"%s\" has a picture of what glows, which the engine leaves out. Give the glowing part a material of its own", name);
+    }
+    if (d->images_count) report(r, "- Pictures: %d, about %.0f MB on the graphics card", (int)d->images_count, (double)memory / 1e6);
+}
+
+static void check_parts(Report *r, const cgltf_data *d, bool is_character) {
+    size_t triangles = 0, parts = 0;
+    int bare = 0, no_normals = 0, no_places = 0, lines = 0;
+    for (size_t i = 0; i < d->meshes_count; i++) {
+        for (size_t k = 0; k < d->meshes[i].primitives_count; k++) {
+            const cgltf_primitive *p = &d->meshes[i].primitives[k];
+            const cgltf_accessor *pos = NULL;
+            bool normal = false, uv = false;
+            for (size_t a = 0; a < p->attributes_count; a++) {
+                if (p->attributes[a].type == cgltf_attribute_type_position) pos = p->attributes[a].data;
+                if (p->attributes[a].type == cgltf_attribute_type_normal) normal = true;
+                if (p->attributes[a].type == cgltf_attribute_type_texcoord) uv = true;
+            }
+            if (p->type != cgltf_primitive_type_triangles || !pos) { lines++; continue; }
+            parts++;
+            triangles += (p->indices ? p->indices->count : pos->count) / 3;
+            bare += !p->material;
+            no_normals += !normal;
+            no_places += !uv && placed_view(p->material) != NULL;
+        }
+    }
+    if (parts == 0) report(r, "! There is nothing in it that can be drawn");
+    if (bare) report(r, "? %d of its parts have no material and will be plain white", bare);
+    if (no_normals) report(r, "? %d of its parts do not say which way their surface faces, so they get flat sides. Export with normals", no_normals);
+    if (no_places) report(r, "! %d of its parts have a picture but no UV map, so the picture is one colour. Unwrap the model", no_places);
+    if (lines) report(r, "? %d of its parts are lines or points, which are left out", lines);
+    if (triangles > 150000) report(r, "? It has %d triangles, which is a lot for one model. 5000 to 50000 is usual", (int)triangles);
+    if (parts > 40) report(r, "? It is made of %d parts, and each one costs time. Join those with the same material", (int)parts);
+    report(r, "- Triangles: %d, in %d parts%s", (int)triangles, (int)parts, is_character ? ", with bones" : "");
+}
+
+static void check_clips(Report *r, const cgltf_data *d) {
+    if (d->skins_count && d->animations_count == 0) report(r, "? It has bones but no animations");
+    for (size_t i = 0; i < d->animations_count; i++) {
+        const cgltf_animation *a = &d->animations[i];
+        const char *whole = called(a->name, ""), *bar = SDL_strrchr(whole, '|'), *name = bar ? bar + 1 : whole;
+        float seconds = 0;
+        size_t moving = 0;
+        bool backwards = false, odd = false, damaged = false;
+        for (size_t k = 0; k < a->channels_count; k++) {
+            const cgltf_animation_sampler *s = a->channels[k].sampler;
+            if (!a->channels[k].target_node || !s || a->channels[k].target_path == cgltf_animation_path_type_weights) continue;
+            size_t width = s->interpolation == cgltf_interpolation_type_cubic_spline ? 3 : 1;
+            damaged |= s->input->count == 0 || s->output->count != s->input->count * width;
+            if (damaged) break;
+            moving++;
+            float last = -1;
+            for (size_t n = 0; n < s->input->count; n++) {
+                float t = 0, v[4] = { 0 };
+                cgltf_accessor_read_float(s->input, n, &t, 1);
+                cgltf_accessor_read_float(s->output, n * width, v, SDL_min(cgltf_num_components(s->output->type), 4));
+                backwards |= t < last;
+                odd |= !(t - t == 0) || !(v[0] - v[0] == 0) || !(v[1] - v[1] == 0) || !(v[2] - v[2] == 0) || !(v[3] - v[3] == 0);
+                last = t;
+                seconds = SDL_max(seconds, t);
+            }
+        }
+        const char *shown = name[0] ? name : "without a name";
+        if (!name[0]) report(r, "! Animation %d has no name, so a game cannot ask for it", (int)i + 1);
+        for (size_t k = 0; k < i && name[0]; k++) {
+            const char *other = called(d->animations[k].name, ""), *cut = SDL_strrchr(other, '|');
+            if (SDL_strcmp(cut ? cut + 1 : other, name) == 0) { report(r, "! Two animations are called \"%s\". Only the first can be played", name); break; }
+        }
+        if (damaged) report(r, "! The animation \"%s\" is damaged", shown);
+        else if (moving == 0) report(r, "! The animation \"%s\" moves nothing that the engine can move", shown);
+        else if (backwards || odd) report(r, "! The animation \"%s\" has %s", shown, odd ? "numbers that make no sense" : "times that go backwards");
+        else if (seconds < 0.02f) report(r, "? The animation \"%s\" is only one pose", shown);
+        else report(r, "- Animation \"%s\", %.1f seconds", shown, (double)seconds);
+    }
+}
+
+// How large it is as it stands in the file, and where its feet are.
+static void check_size(Report *r, const cgltf_data *d, bool is_character) {
+    float low[3] = { 1e30f, 1e30f, 1e30f }, high[3] = { -1e30f, -1e30f, -1e30f };
+    for (size_t i = 0; i < d->nodes_count; i++) {
+        const cgltf_node *n = &d->nodes[i];
+        if (!n->mesh) continue;
+        float world[16];
+        cgltf_node_transform_world(n, world);
+        for (size_t k = 0; k < n->mesh->primitives_count; k++) {
+            const cgltf_primitive *p = &n->mesh->primitives[k];
+            for (size_t a = 0; a < p->attributes_count; a++) {
+                if (p->attributes[a].type != cgltf_attribute_type_position) continue;
+                const cgltf_accessor *pos = p->attributes[a].data;
+                for (size_t c = 0; c < pos->count; c++) {
+                    float at[3] = { 0 };
+                    cgltf_accessor_read_float(pos, c, at, 3);
+                    // With bones, the places of corners do not follow the node but the bones.
+                    if (!n->skin) apply(world, at, at);
+                    else if (n->skin->joints_count && n->skin->inverse_bind_matrices && c == 0) {
+                        float undo[16], joint[16];
+                        cgltf_accessor_read_float(n->skin->inverse_bind_matrices, 0, undo, 16);
+                        cgltf_node_transform_world(n->skin->joints[0], joint);
+                        times(joint, undo, world);
+                    }
+                    if (n->skin) apply(world, at, at);
+                    for (int x = 0; x < 3; x++) low[x] = SDL_min(low[x], at[x]), high[x] = SDL_max(high[x], at[x]);
+                }
+            }
+        }
+    }
+    if (high[1] < low[1]) return;
+    float w = high[0] - low[0], h = high[1] - low[1], z = high[2] - low[2], most = SDL_max(SDL_max(w, h), z);
+    if (!(most - most == 0)) { report(r, "! Its size makes no sense: some corners are not numbers"); return; }
+    report(r, "- Size: %.2f x %.2f x %.2f metres (wide, high, deep)", (double)w, (double)h, (double)z);
+    // Land and halls are meant to be large, and to go below the ground.
+    if (most > 30 && most < 700 && h < most * 0.3f) return;
+    if (most > 60) report(r, "? It is %.0f metres large. If that is not meant, it was made in centimetres: scale it by 0.01, or give a height when you load it", (double)most);
+    if (most < 0.04f) report(r, "? It is only %.1f centimetres large. If that is not meant, scale it up, or give a height when you load it", (double)most * 100);
+    if (is_character && (h < z * 0.6f)) report(r, "? It lies down: it is %.2f metres deep and only %.2f high. Export with \"+Y up\"", (double)z, (double)h);
+    if (SDL_fabsf(low[1]) > h * 0.05f + 0.01f) report(r, "? Its lowest point is at %.2f metres, not on the ground. Loading it with a height puts that right", (double)low[1]);
+    float off = SDL_max(SDL_fabsf(low[0] + high[0]), SDL_fabsf(low[2] + high[2])) * 0.5f;
+    if (off > most * 0.25f) report(r, "? Its middle is %.2f metres beside its origin, so it turns round a point outside itself. Loading it with a height puts that right", (double)off);
+}
+
+// Everything worth knowing about a model file, as lines of text. Needs no window. Returns how long the text is.
+int32_t render_check_model(const uint8_t *path, size_t len, uint8_t *out, size_t cap) {
+    if (cap < 200) return 0;
+    Report r = { .text = (char *)out, .cap = cap };
+    out[0] = 0;
+    char name[512], full[1024];
+    cgltf_options options = { .file = { .read = read_whole, .release = drop_file } };
+    cgltf_data *d = NULL;
+    if (!find_model(path, len, name, sizeof name, full, sizeof full)) { report(&r, "! The file is missing"); return (int32_t)r.len; }
+    size_t end = SDL_strlen(full);
+    if (end > 4 && (!SDL_strcasecmp(full + end - 4, ".png") || !SDL_strcasecmp(full + end - 4, ".jpg"))) {
+        // A picture by itself is checked in the same way.
+        size_t size = 0;
+        void *file = load_file(full, &size);
+        int w = 0, h = 0;
+        if (!file || !picture_size(file, size, &w, &h)) report(&r, "! It is not a PNG or JPG that the engine can read");
+        else report(&r, SDL_max(w, h) > MAX_CHARACTER_PICTURE ? "? It is %d x %d, which takes a lot of memory. 1024 or 2048 is enough for nearly everything" : "- %d x %d", w, h);
+        SDL_free(file);
+        return (int32_t)r.len;
+    }
+    cgltf_result done = cgltf_parse_file(&options, full, &d);
+    if (done != cgltf_result_success) { report(&r, "! It cannot be read: %s", gltf_problem(done)); return (int32_t)r.len; }
+    bool ok = true;
+    for (size_t i = 0; i < d->extensions_required_count; i++) if (!knows(d->extensions_required[i])) {
+        const char *e = d->extensions_required[i];
+        bool packed = SDL_strstr(e, "draco") || SDL_strstr(e, "meshopt");
+        report(&r, packed ? "! Its shape is compressed (\"%s\"), which the engine cannot read. Export it without compression" : "! It needs \"%s\", which the engine cannot read", e);
+        ok = false;
+    }
+    if (ok) done = cgltf_load_buffers(&options, d, full);
+    if (ok && done == cgltf_result_success) done = cgltf_validate(d);
+    if (ok && done != cgltf_result_success) report(&r, "! It cannot be read: %s", gltf_problem(done));
+    else if (ok) {
+        char *slash = SDL_strrchr(full, '/'), *back = SDL_strrchr(full, '\\');
+        if (back > slash) slash = back;
+        if (slash) slash[1] = 0; else full[0] = 0;
+        check_size(&r, d, d->skins_count > 0);
+        check_parts(&r, d, d->skins_count > 0);
+        check_materials(&r, d, full);
+        check_clips(&r, d);
+    }
+    cgltf_free(d);
+    return (int32_t)r.len;
+}

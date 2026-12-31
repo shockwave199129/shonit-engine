@@ -1,5 +1,16 @@
 # Changes
 
+## Next
+
+- Shonit Editor checks the files of a game: Export a game, Check a game, or `editor.exe check mygame`. It names missing pictures, compressed
+  models, broken animations, pictures that are too large, materials that will look wrong, and models of the wrong size or lying down
+- Wet floors, puddles, streaks on walls, and rain with splashes: `wet` in a level file, or `scene.wet` and `scene.draw_rain`. Puddles mirror the
+  room when rays are on
+- Marks on walls and floors: rust, streaks, cracks, leaks, grime, soot, moss, warning signs and more, or signs of your own
+- Steam, smoke, sparks, dust, drips and fire that the graphics card works out by itself, lit by lamps: `air` in a level file
+- Water for flooded rooms, with waves, reflections, foam and rings round whoever wades: `water` in a level file
+- Cloth that hangs, swings and gives way to whoever walks through: `cloth` in a level file
+
 ## 0.3.0
 
 **To play**, download a game for your system, unpack the whole folder, and start the program in it. Nothing else has to be installed.

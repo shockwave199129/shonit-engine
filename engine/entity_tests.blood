@@ -184,3 +184,34 @@ test "the light of a level and its lamps are kept in its file, and mistakes in t
         assert why.contains(word)
     }
 }
+
+test "a wet area is kept in the file of a level, and one that is too wet is explained" {
+    let kinds = engine.Level.parse("{\"things\": [{\"kind\": \"a\", \"wet\": {\"amount\": 0.4}}, {\"kind\": \"b\"}]}")?
+    let l = engine.Level.parse("{\"things\": [{\"kind\": \"a\", \"at\": [0, 0, 0]}, {\"kind\": \"b\", \"at\": [1, 0, 0], \"wet\": {\"amount\": 0.9, \"rain\": 0.5}}, {\"kind\": \"b\", \"at\": [2, 0, 0]}]}")?
+    let again = engine.Level.parse(l.to_text())?
+    assert again.to_text() == l.to_text()
+    let w = engine.World.load(again, kinds, { _m => 1 }, { _t => 1 })?
+    let (a, b, c) = (w.get(w.all()[0]).wet, w.get(w.all()[1]).wet, w.get(w.all()[2]).wet)
+    let (.Some(a), .Some(b)) = (a, b) else { assert false; return }
+    assert a.amount == 0.4 && a.rain == 0.0 && b.amount == 0.9 && b.rain == 0.5 && c is .None
+    let bad = engine.Level.parse("{\"things\": [{\"kind\": \"a\", \"at\": [0, 0, 0], \"wet\": {\"amount\": 2}}]}")?
+    let why = { let _ = engine.World.load(bad, kinds, { _m => 1 }, { _t => 1 })?; "" } catch { engine.BadLevel { why } => move why }
+    assert why.contains("amount")
+}
+
+test "steam, water and cloth are kept in the file of a level, and mistakes in them are explained" {
+    let kinds = engine.Level.parse("{\"things\": [{\"kind\": \"a\", \"air\": {\"what\": \"smoke\"}}, {\"kind\": \"b\"}]}")?
+    let l = engine.Level.parse("{\"things\": [{\"kind\": \"a\", \"at\": [0, 0, 0]}, {\"kind\": \"b\", \"at\": [4, -1, 0], \"size\": [4, 1.5, 4], \"water\": {\"clear\": 0.5}}, {\"kind\": \"b\", \"at\": [9, 0, 0], \"cloth\": {\"pins\": \"side\", \"wind\": 0.7}}]}")?
+    let again = engine.Level.parse(l.to_text())?
+    assert again.to_text() == l.to_text()
+    let w = engine.World.load(again, kinds, { _m => 1 }, { _t => 1 })?
+    let ids = w.all()
+    let (.Some(a), .Some(b), .Some(c)) = (w.get(ids[0]).air.clone(), w.get(ids[1]).water.clone(), w.get(ids[2]).cloth.clone()) else { assert false; return }
+    assert a.what == "smoke" && a.amount == 1.0 && b.clear == 0.5 && c.pins == "side" && c.wind == 0.7
+    assert w.depth_at(math.Vec3.new(4.0, -1.0, 1.0)) == 1.5 && w.depth_at(math.Vec3.new(4.0, 0.6, 1.0)) == 0.0 && w.depth_at(math.Vec3.new(7.0, -1.0, 0.0)) == 0.0
+    for (bad, word) in [("\"air\": {\"what\": \"fog\"}", "fog"), ("\"air\": {\"amount\": -1}", "amount"), ("\"water\": {\"waves\": 3}", "waves"), ("\"cloth\": {\"pins\": \"glue\"}", "glue"), ("\"cloth\": {\"color\": \"red\"}", "red")] {
+        let level = engine.Level.parse("{\"things\": [{\"kind\": \"b\", \"at\": [0, 0, 0], $bad}]}")?
+        let why = { let _ = engine.World.load(level, kinds, { _m => 1 }, { _t => 1 })?; "" } catch { engine.BadLevel { why } => move why }
+        assert why.contains(word)
+    }
+}

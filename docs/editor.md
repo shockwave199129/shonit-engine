@@ -55,6 +55,18 @@ Any kind of thing can shine. In `things.json`:
 
 `cone`, `"shadows": false` and `way`, where a spotlight points inside the thing, go in there too. For a flat lamp such as a ceiling panel, `"panel": [1.2, 0.28]` is how wide and deep its face is; all of it then shines. `scene.draw_world(world)` lights all of it, so a game needs no code for this.
 
+### Wet areas
+
+A kind with `wet` turns its box into a wet area, with puddles on the floor and streaks on the walls:
+
+```
+{"kind": "wet area", "size": [6, 3, 6], "wet": {"amount": 0.6, "rain": 0}}
+```
+
+Add one, make it as large as the place that should be wet, and set "Wet" and "Rain" on the right. To pick it again, click the small box in
+the middle of its floor. The editor shows the puddles and the rings in them, but not the falling drops, which a game draws with one line:
+[Wet floors, puddles and rain](graphics.md#wet-floors-puddles-and-rain).
+
 ### A game that you made by hand in the editor
 
 Games that begin with "New game" have an editor already. Another game whose level is an `engine.Level` file can be edited too:

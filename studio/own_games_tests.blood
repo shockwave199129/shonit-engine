@@ -56,8 +56,13 @@ test "the first window goes to a new game and back, and says what is missing" {
         assert c.page == .Open
         let _ = studio.choose(mut c, click(500.0, 500.0))
         assert c.page == .Export
-        let _ = studio.choose(mut c, click(300.0, 500.0))
-        assert c.page == .Open && c.picked.is_none()
+        // From there to the checks, which show a game's files, and all the way back.
+        let _ = studio.choose(mut c, click(100.0, 500.0))
+        assert c.page == .Check
+        let _ = studio.choose(mut c, click(300.0, 100.0))
+        assert c.checked is .Some(_) && c.title == "The Shrine Archer"
+        for _ in 0..2 { let _ = studio.choose(mut c, click(500.0, 500.0)) }
+        assert c.checked is .None && c.page == .Open && c.picked.is_none()
         assert studio.choose(mut c, click(300.0, 100.0)) is .Quit
         assert c.picked == .Some(0u64)
     }

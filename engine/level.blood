@@ -71,6 +71,46 @@ pub struct LampLook {
     pub panel: Vec<f32> = []
 }
 
+/// Makes the box of a thing a wet area. It stays upright, whichever way the thing is turned.
+@derive(Copy, std.Json)
+pub struct Wetness {
+    /// From 0, dry, to 1, mostly puddles.
+    pub amount: f32 = 0.6
+    /// How much it rains there, from 0 to 1.
+    pub rain: f32 = 0.0
+}
+
+/// Lets something come out of the box of a thing for as long as it is there, towards its top.
+@derive(std.Json)
+pub struct AirLook {
+    /// "steam", "smoke", "sparks", "dust", "drips" or "fire".
+    pub what: str = "steam"
+    /// How much of it, from 0. 1 is usual.
+    pub amount: f32 = 1.0
+    /// A colour of its own, or nothing for the usual one.
+    pub color: str = ""
+}
+
+/// Fills the box of a thing with water. It stays level, whichever way the thing is turned.
+@derive(std.Json)
+pub struct WaterLook {
+    pub color: str = "#24423f"
+    /// How many metres one can see through it.
+    pub clear: f32 = 1.2
+    /// From 0, a mirror, to 1, restless.
+    pub waves: f32 = 0.35
+}
+
+/// Hangs a cloth in the box of a thing, as wide and as high as that.
+@derive(std.Json)
+pub struct ClothLook {
+    pub color: str = "#8a8f94"
+    /// What holds it: "top", "corners", "rings" along the top, or "side" for a flag.
+    pub pins: str = "top"
+    /// From 0 to 1.
+    pub wind: f32 = 0.25
+}
+
 /// The light of a whole level: the sun, the sky and the camera. Angles are in degrees.
 @derive(std.Json)
 pub struct Daylight {
@@ -108,6 +148,10 @@ pub struct Thing {
     pub body: Option<Body> = Option.None
     pub path: Option<Path> = Option.None
     pub lamp: Option<LampLook> = Option.None
+    pub wet: Option<Wetness> = Option.None
+    pub air: Option<AirLook> = Option.None
+    pub water: Option<WaterLook> = Option.None
+    pub cloth: Option<ClothLook> = Option.None
     /// Degrees it turns in a second.
     pub spin: f32 = 0.0
     /// How far it floats up and down.
@@ -196,6 +240,10 @@ pub fn Thing.to_text(t: Thing) -> str {
         if l.panel.len() > 0 { out.push(", \"panel\": ${row(l.panel)}") }
         out.push("}")
     }
+    if t.wet is .Some(w) { out.push(", \"wet\": {\"amount\": ${plain(w.amount)}, \"rain\": ${plain(w.rain)}}") }
+    if t.air is .Some(a) { out.push(", \"air\": {\"what\": ${std.json.encode(a.what)}, \"amount\": ${plain(a.amount)}, \"color\": ${std.json.encode(a.color)}}") }
+    if t.water is .Some(w) { out.push(", \"water\": {\"color\": ${std.json.encode(w.color)}, \"clear\": ${plain(w.clear)}, \"waves\": ${plain(w.waves)}}") }
+    if t.cloth is .Some(c) { out.push(", \"cloth\": {\"color\": ${std.json.encode(c.color)}, \"pins\": ${std.json.encode(c.pins)}, \"wind\": ${plain(c.wind)}}") }
     if t.spin != 0.0 { out.push(", \"spin\": ${plain(t.spin)}") }
     if t.bob != 0.0 { out.push(", \"bob\": ${plain(t.bob)}") }
     out.push("}")

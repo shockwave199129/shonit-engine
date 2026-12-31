@@ -67,6 +67,72 @@ spotlight has a beam. For a flat light such as a ceiling panel, a tube or a wind
 the shadows of 5 lamps that shine all round; a spotlight needs a sixth of that. Those furthest away go without. Each lamp with
 shadows draws what is around it again, up to six times, so give a small lamp a small `reach` and `shadows: false`.
 
+### Wet floors, puddles and rain
+
+```blood
+scene.wet(render.Wet { at: middle, size: math.Vec3.new(10.0, 4.0, 10.0), amount: 0.6, rain: 1.0 })
+scene.draw_rain(art.rain)
+```
+
+Everything inside that box gets wet, with `real` light: it is darker and smoother, water runs down its walls in streaks, and the low places
+of level floors fill with puddles. `amount` goes from 0 to 1, where most of a floor is under water. Nothing has to be changed in models or
+pictures, and it dries out towards the edge of the box. With rays, puddles mirror the room. Without, they mirror only the sky and the shine
+of lamps. People and leaves stay as they are. The 8 nearest areas count.
+
+`rain`, also from 0 to 1, makes rings in the puddles. `draw_rain` adds the falling drops and their splashes, which shine in the light of
+lamps; make `render.Rain.new(mut assets)` while loading, and call it after the camera, the lamps and the areas are set. Drops fall down to
+the bottom of a box, and through a roof that stands in it, so let the box end at the wall. A game that does not call
+`draw_world` sets `scene.time`, in seconds, to make all this move.
+
+### Marks on walls: rust, cracks, leaks and signs
+
+```blood
+names.marks(mut assets)
+```
+
+That line, while loading, gives level files the mesh `mark` and these textures: `mark rust`, `mark rust 2`, `mark streaks`, `mark crack`, `mark leak`,
+`mark grime`, `mark soot`, `mark scratches`, `mark moss`, `mark water`, and the painted `mark stripes`, `mark warning`, `mark power`, `mark arrow` and
+`mark frame`. A mark is a thing like any other:
+
+```
+{"kind": "rust", "look": [{"mesh": "mark", "texture": "mark rust"}]}
+```
+
+Place it on the face of a wall, turned the way the wall looks, and size it. `"tilt": [-90, 0, 0]` lays it on the floor. Lamps, wet areas and
+rays' light fall on it as on the wall, but mirrors do not show it. For a sign of your own, load a PNG with a see-through background and call
+`assets.as_mark(picture, 0.0, 0.6)`.
+
+### Steam, smoke, sparks, dust, drips and fire
+
+```
+{"kind": "pipe leak", "size": [0.1, 0.1, 0.1], "tilt": [0, 0, 60], "air": {"what": "steam", "amount": 1}}
+```
+
+`what` is `steam`, `smoke`, `sparks`, `dust`, `drips` or `fire`. They come out of the thing's box towards its top, so tilting it aims them. Dust
+fills the box, and drips fall from its top to its bottom. The graphics card works out every speck, so thousands cost the processor nothing.
+Lamps light them: dust shows in their beams. A lamp on a thing with fire flickers by itself. `scene.draw_world` draws all of this. In code,
+`scene.air(render.Air.steam())` takes the same with every number open to change.
+
+### Water
+
+```
+{"kind": "flood", "size": [18, 0.4, 20], "water": {"color": "#22403c", "clear": 0.6, "waves": 0.4}}
+```
+
+The thing's box is full of water. `clear` is how many metres one can see through it. Lamps glitter on it, with rays it mirrors the room, foam
+gathers at its edges, and rings spread round whatever moves in it. It stops nobody: `world.depth_at(feet)` tells how deep it is, so that a
+game can slow down who wades. The camera has to stay above it.
+
+### Cloth
+
+```
+{"kind": "banner", "size": [2, 2.4, 1], "cloth": {"color": "#a8452e", "pins": "rings", "wind": 0.3}}
+```
+
+It hangs in the thing's box, held at the `top`, by its `corners`, by `rings` along the top or at its `side`, like a flag. It swings in the wind and
+gives way to whoever walks through. A game keeps `render.Cloths.new(mut assets, 8)`, for up to 8 at once, calls `cloths.step(world)` in each
+step and `scene.draw_cloths(cloths)` in each frame. Mirrors do not show cloth.
+
 `scene.sky_power` is how much light comes from the sky all round. In a closed room, set it to about 0.05 and `sun_power` to 0.
 
 Hills and other far things in a model file can carry the mark `"extras": {"scenery": "..."}`. Rays then pass them

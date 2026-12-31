@@ -24,7 +24,7 @@ const GAMES: [(str, str); 5] = [
 
 /// What the first window shows.
 @derive(Copy, Eq)
-enum Page { Open, Export, New }
+enum Page { Open, Export, New, Check }
 
 /// The first window: which level to open, which game to export, or a new game.
 struct Choice {
@@ -39,6 +39,9 @@ struct Choice {
     /// How many rows are above the window.
     first: u64 = 0
     job: Option<ship.Job> = Option.None
+    /// What was found in the game that was checked, and its title.
+    checked: Option<Vec<Checked>> = Option.None
+    title: str = ""
     opening: Option<Opening> = Option.None
     /// A new game's name and kind, and what is wrong with them.
     name: str = ""
@@ -49,7 +52,7 @@ struct Choice {
 const TOP: f32 = 84.0
 const ROW: f32 = 58.0
 
-fn Choice.count(c: Choice) -> u64 { c.own.len() + (if c.page == .Export { GAMES.len() } else { LEVELS.len() }) }
+fn Choice.count(c: Choice) -> u64 { c.own.len() + (if c.page == .Export || c.page == .Check { GAMES.len() } else { LEVELS.len() }) }
 
 /// How many rows fit above the buttons.
 fn fits(h: f32) -> u64 { std.num.max<f32>((h - TOP - 74.0) / ROW, 1.0).to_u64() }
@@ -60,9 +63,11 @@ fn inside(i: engine.Input, x: f32, y: f32, w: f32, h: f32) -> bool { i.mouse_x >
 fn Choice.buttons(c: Choice) -> (str, str) {
     if c.opening is .Some(o) { return ("", if o.over() { "Back" } else { "Stop" }) }
     if c.job is .Some(j) { return ("", if j.stage is .Done { .. } { "Open the folder" } else if j.over() { "Back" } else { "Stop" }) }
+    if c.checked is .Some(_) { return ("Check again", "Back") }
     match c.page {
         .Open => ("New game", "Export a game")
-        .Export => ("", "Back")
+        .Export => ("Check a game", "Back")
+        .Check => ("", "Back")
         .New => ("Back", "Create it")
     }
 }
@@ -109,14 +114,24 @@ fn choose(mut c: Choice, i: engine.Input) -> engine.Next needs { render.Host, sh
         // The game or its editor is a window of its own now.
         return if ready { .Quit } else { .Continue }
     }
+    if c.checked is .Some(all) {
+        if i.wheel < 0.0 || i.pressed(.Down) { c.first = std.num.min<u64>(c.first + 1, all.len() - std.num.min<u64>(all.len(), 1)) }
+        if (i.wheel > 0.0 || i.pressed(.Up)) && c.first > 0 { c.first -= 1 }
+        if leaves {
+            c.checked = .None
+            c.first = 0
+        } else if hit == .Some(0u64) { c.checked = .Some(check_game(c.name)) }
+        if leaves { c.name = "" }
+        return .Continue
+    }
     if c.page == .New { return c.write_name(i, hit) }
-    if i.pressed(.Escape) || (c.page == .Export && leaves) {
+    if i.pressed(.Escape) || (c.page != .Open && leaves) {
         if c.page == .Open { return .Quit }
         c.turn_to(.Open)
         return .Continue
     }
     if hit is .Some(n) {
-        c.turn_to(if n == 0 { .New } else { .Export })
+        c.turn_to(if n == 0 { if c.page == .Export { .Check } else { .New } } else { .Export })
         return .Continue
     }
     let room = fits(i.view_h)
@@ -132,6 +147,14 @@ fn choose(mut c: Choice, i: engine.Input) -> engine.Next needs { render.Host, sh
     }
     if i.mouse_hit { chosen = c.over }
     let .Some(n) = chosen else { return .Continue }
+    if c.page == .Check {
+        let (id, title) = if n < c.own.len() { (c.own[n].id.clone(), c.own[n].title.clone()) } else { (GAMES[n - c.own.len()].0.clone(), GAMES[n - c.own.len()].1.clone()) }
+        c.checked = .Some(check_game(id))
+        c.name = move id
+        c.title = move title
+        c.first = 0
+        return .Continue
+    }
     if n < c.own.len() {
         let g = c.own[n].clone()
         if c.page == .Export { c.job = .Some(ship.Job.new(g.id, g.title)) } else { c.opening = .Some(Opening.new(g)) }
@@ -268,7 +291,7 @@ fn show_new(c: Choice, mut f: render.Scene) {
 fn show_choices(c: Choice, mut f: render.Scene) {
     f.title = "Shonit Editor"
     f.sky = 0x10191f
-    if c.job is .Some(j) { show_job(j, mut f) } else if c.opening is .Some(o) { show_opening(o, mut f) } else if c.page == .New { show_new(c, mut f) } else { show_rows(c, mut f) }
+    if c.job is .Some(j) { show_job(j, mut f) } else if c.opening is .Some(o) { show_opening(o, mut f) } else if c.checked is .Some(all) { show_checked(c.title, all.view_of(), c.first, mut f) } else if c.page == .New { show_new(c, mut f) } else { show_rows(c, mut f) }
     let (left, right) = c.buttons()
     for (n, text) in [(0u64, left), (1u64, right)] {
         if text.len() == 0 { continue }
@@ -278,8 +301,8 @@ fn show_choices(c: Choice, mut f: render.Scene) {
 }
 
 fn show_rows(c: Choice, mut f: render.Scene) {
-    let exporting = c.page == .Export
-    f.text(if exporting { "Export which game?" } else { "Open what?" }, 24.0, 28.0, 28.0, render.rgb(0xffffff))
+    let exporting = c.page == .Export || c.page == .Check
+    f.text(if c.page == .Check { "Check which game?" } else if exporting { "Export which game?" } else { "Open what?" }, 24.0, 28.0, 28.0, render.rgb(0xffffff))
     let room = fits(f.h)
     for k in 0..std.num.min<u64>(room, c.count()) {
         let n = c.first + k
@@ -365,6 +388,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
     provide { render.Host, physics.Solver, ship.Files } {
         let words = ship.args()
         if words.len() == 2 && words[0] == "export" { return export_here(words[1]) }
+        if words.len() == 2 && words[0] == "check" { return check_here(words[1]) }
         if words.len() == 2 && words[0] == "open" { return open_here(words[1]) }
         if words.len() == 3 && words[0] == "new" { return new_here(words[1], words[2]) }
         let picked: Option<u64> = .None

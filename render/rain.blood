@@ -1,0 +1,101 @@
+/// Falling rain, in every wet area where it rains.
+namespace render
+
+/// The mesh and pictures of drops. Make it while loading.
+pub struct Rain { priv mesh: MeshId, priv drop: TextureId, priv dot: TextureId }
+
+/// How many drops there are round the camera, how far away, how fast they fall and from how high.
+priv const DROPS: u64 = 900
+priv const ROUND: f32 = 20.0
+priv const SPEED: f32 = 9.5
+priv const HIGH: f32 = 11.0
+
+pub fn Rain.new(mut a: Assets) -> Rain {
+    let quad = MeshData { vertices: [], indices: [] }
+    quad.side(math.Vec3.ZERO, math.Vec3.new(0.5, 0.0, 0.0), math.Vec3.new(0.0, 0.5, 0.0), 1.0)
+    let mesh = a.mesh(move quad)
+    let drop = a.image(Image.dot(32))
+    let dot = a.image(Image.dot(32))
+    a.glow(drop, 1.0)
+    a.glow(dot, 1.0)
+    Rain { mesh, drop, dot }
+}
+
+/// A number from 0 to 1 that is always the same for the same two.
+priv fn chance(n: u64, m: u64) -> f32 {
+    let v = (n * 2654435761u64 ^ m * 40503u64 * 2246822519u64) & 0xffffffffu64
+    let v = (v ^ v >> 15u64) * 2246822519u64 & 0xffffffffu64
+    let v = (v ^ v >> 13u64) * 3266489917u64 & 0xffffffffu64
+    ((v ^ v >> 16u64) & 0xffffffu64).to_f32() / 16777216.0
+}
+
+/// The place nearest to `near` that is a whole number of `step` away from `p`.
+priv fn beside(p: f32, near: f32, step: f32) -> f32 { p + std.f32.round((near - p) / step) * step }
+
+/// Lets it rain where the scene's wet areas say so, down to the bottom of each. Set the camera and add the areas and lamps
+/// first, since drops shine in the light of lamps. `s.time` moves them.
+pub fn Scene.draw_rain(mut s: Scene, r: Rain) {
+    let most: f32 = 0.0
+    for w in s.wets { most = std.num.max<f32>(most, w.rain) }
+    if most <= 0.0 { return }
+    let back = s.eye.sub(s.target).normalize_or_zero()
+    // Drops lean a little with the wind.
+    let fall = math.Vec3.new(0.09, -1.0, 0.03).normalize_or_zero()
+    let side = fall.cross(back).normalize_or_zero()
+    let air = rgb(s.sky)
+    let turns = HIGH / SPEED
+    for n in 0..(DROPS.to_f32() * std.num.min<f32>(most, 1.0)).to_u64() {
+        let beat = s.time / turns + chance(n, 0)
+        let turn = std.f32.floor(beat)
+        let t = beat - turn
+        // The drop that falls now, and the splash of the one before.
+        for before in [false, true] {
+            if before && t > 0.13 { continue }
+            let m = turn.to_u64() + (if before { 1 } else { 2 })
+            let (x, z) = (beside(chance(n, m * 2) * ROUND, s.eye.x, ROUND), beside(chance(n, m * 2 + 1) * ROUND, s.eye.z, ROUND))
+            for w in s.wets {
+                if w.rain <= 0.0 || (x - w.at.x).abs() > w.size.x * 0.5 || (z - w.at.z).abs() > w.size.z * 0.5 { continue }
+                let floor = w.at.y - w.size.y * 0.5
+                let high = if before { 0.03 } else { (1.0 - t) * HIGH }
+                if high > w.size.y { continue }
+                let at = math.Vec3.new(x - high * 0.09, floor + high, z - high * 0.03)
+                let away = at.sub(s.eye).length()
+                if away < 0.5 { continue }
+                let light = s.light_on(at, air)
+                let dim = std.num.min<f32>((ROUND * 0.5 - std.num.min<f32>(away, ROUND * 0.5)) / 3.0, 1.0)
+                if dim <= 0.0 { continue }
+                // Never thinner than a pixel, or far drops would flicker.
+                let thin = std.num.max<f32>(0.018, away * 0.0014)
+                let (up, along, wide, tall, clear) = if before { (back.cross(side), side, 0.03 + t * 0.7, 0.02 + t * 0.35, 0.5 * (1.0 - t / 0.13)) } else { (fall, side, thin, 0.6f32, 0.42f32) }
+                let place = math.Mat4 {
+                    x_axis: math.Vec4 { x: along.x * wide, y: along.y * wide, z: along.z * wide, w: 0.0 }
+                    y_axis: math.Vec4 { x: up.x * tall, y: up.y * tall, z: up.z * tall, w: 0.0 }
+                    z_axis: math.Vec4 { x: back.x, y: back.y, z: back.z, w: 0.0 }
+                    w_axis: math.Vec4 { x: at.x, y: at.y, z: at.z, w: 1.0 }
+                }
+                s.draw_clear(r.mesh, if before { r.dot } else { r.drop }, place, light, clear * dim)
+                break
+            }
+        }
+    }
+}
+
+/// The colour of something small and clear in the air: the sky's, and more near lamps.
+priv fn Scene.light_on(s: Scene, at: math.Vec3, air: Color) -> u32 {
+    let k = 0.16 + std.num.min<f32>(s.sky_power, 1.0) * 0.45
+    let (r, g, b) = (air.r * k, air.g * k, air.b * k)
+    for l in s.lamps {
+        let d = at.sub(l.at)
+        let far = d.length()
+        if far >= l.reach || !l.haze { continue }
+        if l.cone > 0.0 && d.dot(l.way.normalize_or_zero()) < std.f32.cos(l.cone * 0.0087266463) * far { continue }
+        let c = rgb(l.color)
+        let near = (1.0 - far / l.reach) * (1.0 - far / l.reach) * std.num.min<f32>(l.strength / (0.6 + far * far), 1.0) * 1.3
+        r += c.r * near
+        g += c.g * near
+        b += c.b * near
+    }
+    byte(r) << 16u32 | byte(g) << 8u32 | byte(b)
+}
+
+priv fn byte(v: f32) -> u32 { (std.num.clamp<f32>(v, 0.0, 1.0) * 255.0).to_u32() }

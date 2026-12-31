@@ -567,6 +567,7 @@ pub fn Editor.draw(e: Editor, mut f: render.Scene) {
         let t = e.world.get(ids[n])
         let c = if solid { render.rgba(0x6fc3ff, 0.55) } else { render.rgba(0xff8a5c, 0.9) }
         e.outline(mut f, e.frame(n), e.boxes[n], 1.5, c)
+        if t.wet is .Some(_) || t.water is .Some(_) || t.air is .Some(_) { e.outline(mut f, e.frame(n), e.grip_box(n), 1.5, c) }
         if !solid && t.pos.sub(e.eye).length() < 45.0 {
             if e.on_screen(t.pos.add(v(0.0, e.boxes[n].1.y + 0.15, 0.0)), w, h) is .Some(p) { f.text(t.kind, p.0 - render.text_width(t.kind, 12.0) * 0.5, p.1 - 14.0, 12.0, c) }
         }

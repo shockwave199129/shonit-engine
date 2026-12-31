@@ -49,11 +49,17 @@ pub fn Scene.daylight(mut s: Scene, d: engine.Daylight) {
 /// Lists every entity to be drawn, and every lamp. A level with a "light" of its own is lit by that.
 pub fn Scene.draw_world(mut s: Scene, w: engine.World) {
     if w.light is .Some(d) { s.daylight(d) }
+    s.time = w.time
     for id in w.all() {
         let e = w.get(id)
+        if e.wet is .Some(q) { s.wet(Wet { at: e.pos.add(math.Vec3.new(0.0, e.size.y * 0.5, 0.0)), size: e.size, amount: q.amount, rain: q.rain }) }
+        if e.air is .Some(look) { if Air.named(look.what) is .Some(a) { s.air(breath(a, look, e)) } }
+        if e.water is .Some(look) { s.pool(pool_of(w, e, look)) }
         if e.lamp is .Some(l) {
+            // Fire never shines the same for long.
+            let flicker = if e.air is .Some(a) { if a.what == "fire" { 0.86 + 0.10 * std.f32.sin(w.time * 13.0 + e.pos.x * 3.0) + 0.09 * std.f32.sin(w.time * 7.3 + e.pos.z * 5.0) * std.f32.sin(w.time * 23.0) } else { 1.0f32 } } else { 1.0 }
             let q = e.facing()
-            s.light(Lamp { at: e.pos.add(q.mul_vec3(l.at.mul(e.size))), color: l.color, strength: l.strength, reach: l.reach, shadows: l.shadows, cone: l.cone, way: q.mul_vec3(l.way), panel: math.Vec2.new(l.panel.x * e.size.x, l.panel.y * e.size.z), side: q.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0)) })
+            s.light(Lamp { at: e.pos.add(q.mul_vec3(l.at.mul(e.size))), color: l.color, strength: l.strength * flicker, reach: l.reach, shadows: l.shadows, cone: l.cone, way: q.mul_vec3(l.way), panel: math.Vec2.new(l.panel.x * e.size.x, l.panel.y * e.size.z), side: q.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0)) })
         }
         let float = if e.bob == 0.0 { 0.0f32 } else { std.f32.sin(w.time * 2.5 + e.pos.x) * e.bob }
         let at = math.Mat4.from_scale_rotation_translation(e.size, e.facing(), e.pos.add(math.Vec3.new(0.0, float, 0.0)))
@@ -62,4 +68,58 @@ pub fn Scene.draw_world(mut s: Scene, w: engine.World) {
             s.draw(MeshId { n: p.mesh }, TextureId { n: p.texture }, at.mul(inside), p.tint)
         }
     }
+}
+
+/// Fits a kind of air to the box and the lean of an entity.
+priv fn breath(a: Air, look: engine.AirLook, e: engine.Entity) -> Air {
+    let a = a
+    let q = e.facing()
+    let speed = a.push.length()
+    a.at = e.pos.add(q.mul_vec3(math.Vec3.new(0.0, e.size.y * 0.5, 0.0)))
+    a.size = e.size
+    a.seed = (e.pos.x * 3.7 + e.pos.z * 9.1 + e.pos.y * 5.3).abs() % 97.0
+    if look.what == "drips" {
+        // From the top of the box down to its bottom.
+        a.at.y = e.pos.y + e.size.y
+        a.size.y = 0.0
+        a.floor = e.pos.y
+        a.seconds = std.f32.sqrt(2.0 * e.size.y / 9.8) / 0.62
+    } else if look.what == "dust" {
+        // As thick in a large room as in a small one.
+        a.count = std.num.clamp<u64>((e.size.x * e.size.y * e.size.z * 14.0).to_u64(), 60, 9000)
+    } else {
+        a.push = q.mul_vec3(math.Vec3.new(0.0, speed, 0.0))
+        a.size.y = std.num.min<f32>(e.size.y, 0.1)
+        if look.what == "sparks" { a.floor = std.num.min<f32>(0.0, e.pos.y) } else if look.what == "fire" {
+            a.floor = e.pos.y
+            // Flames are as large as their box is wide.
+            let k = std.num.clamp<f32>((e.size.x + e.size.z) * 0.5, 0.15, 4.0)
+            a.from_size *= std.f32.sqrt(k)
+            a.to_size *= std.f32.sqrt(k)
+            a.push = a.push.scale(std.f32.sqrt(k))
+            a.size.x *= 0.6
+            a.size.z *= 0.6
+        } else { a.floor = e.pos.y - 0.4 }
+    }
+    a.count = (a.count.to_f32() * look.amount).to_u64()
+    if engine.color_number(look.color) is .Some(c) {
+        a.color = c
+        a.to_color = c
+    }
+    a
+}
+
+/// The water of an entity, with rings round everything that moves through its surface.
+priv fn pool_of(w: engine.World, e: engine.Entity, look: engine.WaterLook) -> Pool {
+    let top = e.pos.y + e.size.y
+    let p = Pool { at: math.Vec3.new(e.pos.x, top, e.pos.z), wide: e.size.x, long: e.size.z, deep: e.size.y, color: engine.color_number(look.color) ?? 0x24423fu32, clear: look.clear, waves: look.waves }
+    for id in w.all() {
+        let o = w.get(id)
+        let .Some(b) = o.body else { continue }
+        if b.how != .Mover && b.how != .Loose { continue }
+        if (o.pos.x - e.pos.x).abs() > e.size.x * 0.5 || (o.pos.z - e.pos.z).abs() > e.size.z * 0.5 || o.pos.y > top || o.pos.y + b.size.y * o.size.y < top { continue }
+        let speed = std.f32.sqrt(o.vel.x * o.vel.x + o.vel.z * o.vel.z) + o.vel.y.abs() * 0.5
+        p.stir(o.pos.x, o.pos.z, std.num.max<f32>(b.size.x * o.size.x, b.size.z * o.size.z) * 0.4, 0.05 + speed * 0.28)
+    }
+    move p
 }

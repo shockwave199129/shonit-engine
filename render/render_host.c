@@ -32,12 +32,14 @@
 #define GUIDE_FORMAT SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT
 // How many there are, then 16 numbers for each of 16 lamps.
 #define LAMPS 16
-#define LAMP_FLOATS (4 + LAMPS * 16)
+// Then how many wet areas there are and the time, and 8 numbers for each of 8.
+#define WET 8
+#define LAMP_FLOATS (4 + LAMPS * 16 + 4 + WET * 8)
 // How often the light that bounces is smoothed.
 #define BLURS 3
 #define SETTING_FLOATS (48 + LAMP_FLOATS)
 
-typedef struct { SDL_GPUBuffer *vertices, *indices, *bones; uint32_t count, tree; } Mesh;
+typedef struct { SDL_GPUBuffer *vertices, *indices, *bones; uint32_t count, tree, floats; bool soft; } Mesh;
 typedef struct { SDL_GPUTexture *image; bool pixelated; Material material; } Texture;
 // GPU memory that is replaced every frame.
 typedef struct { SDL_GPUBuffer *buffer; SDL_GPUTransferBuffer *staging; uint32_t size; } Stream;
@@ -67,6 +69,8 @@ static struct {
     bool remembers;
     // Fills in only the depth, before rays are traced, so that no hidden pixel costs any.
     SDL_GPUGraphicsPipeline *first[2][2];
+    // Steam, sparks and so on, and water: plain, with rays, and with the card's own rays.
+    SDL_GPUGraphicsPipeline *air, *water[3];
     SDL_GPUGraphicsPipeline *shadow[2], *lamp_shadow[2], *sky, *film, *flat;
     // For 3D, for text and photos in 2D, for pixel art, and for shadows.
     SDL_GPUSampler *repeating, *smoothly, *blocky, *compare;
@@ -141,6 +145,7 @@ typedef struct {
     SDL_GPUVertexInputState corners;
     SDL_GPUTextureFormat color;  // INVALID when only depth is drawn
     SDL_GPUSampleCount samples;
+    bool ready;  // blended, with colours already multiplied by how solid they are
     bool depth, blended, two_sided, bias, deep, again, two;  // `again`: its depth may be there already; `two`: into two pictures; `deep`: also what is nearer than the camera can see
 } Want;
 
@@ -150,7 +155,7 @@ static SDL_GPUGraphicsPipeline *make_pipeline(Want want) {
     if (want.blended) {
         target[0].blend_state = (SDL_GPUColorTargetBlendState){
             .enable_blend = true,
-            .src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+            .src_color_blendfactor = want.ready ? SDL_GPU_BLENDFACTOR_ONE : SDL_GPU_BLENDFACTOR_SRC_ALPHA,
             .dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
             .color_blend_op = SDL_GPU_BLENDOP_ADD,
             .src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE,
@@ -213,6 +218,10 @@ static bool make_lit(SDL_GPUGraphicsPipeline *out[2][2][2], SDL_GPUShader **vs, 
     return ok;
 }
 
+static SDL_GPUGraphicsPipeline *make_water(SDL_GPUShader *vs, SDL_GPUShader *fs) {
+    return make_pipeline((Want){ .vs = vs, .fs = fs, .color = LIGHT_FORMAT, .samples = R.samples, .depth = true, .blended = true, .ready = true, .two_sided = true });
+}
+
 // For the card's own ray tracing, made when it is first wanted.
 static bool make_hard(void) {
 #ifdef SDL_PLATFORM_APPLE
@@ -224,6 +233,8 @@ static bool make_hard(void) {
     SDL_GPUShader *vs[2] = { load_shader(SHADER(lit, vs_main), true, 1, 0, 0), load_shader(SHADER(lit, vs_bent), true, 2, 0, 1) };
     SDL_GPUShader *fs = load_shader_with(SHADER(hard, fs_main), false, 3, 8, 2, props);
     SDL_GPUShader *guide = load_shader(SHADER(lit, fs_guide), false, 3, 4, 0), *cover = load_shader(SHADER(film, vs_main), true, 0, 0, 0);
+    SDL_GPUShader *water_vs = load_shader(SHADER(water, vs_main), true, 2, 0, 0), *water_fs = load_shader_with(SHADER(water_hard, fs_main), false, 3, 2, 2, props);
+    R.water[2] = make_water(water_vs, water_fs);
     SDL_GPUShader *trace = load_shader_with(SHADER(bounce, fs_trace), false, 3, 6, 2, props), *blur = load_shader(SHADER(bounce, fs_blur), false, 2, 3, 0);
     bool ok = make_lit(R.hard, vs, fs, true);
     for (uint32_t i = 0; i < 4; i++) {
@@ -233,10 +244,10 @@ static bool make_hard(void) {
     }
     R.trace = make_pipeline((Want){ .vs = cover, .fs = trace, .color = LIGHT_FORMAT, .two_sided = true, .two = true });
     R.blur = make_pipeline((Want){ .vs = cover, .fs = blur, .color = LIGHT_FORMAT, .two_sided = true, .two = true });
-    ok = ok && R.trace && R.blur;
+    ok = ok && R.trace && R.blur && R.water[2];
     char why[512];
     SDL_strlcpy(why, SDL_GetError(), sizeof why);
-    SDL_GPUShader *made[] = { vs[0], vs[1], fs, guide, cover, trace, blur };
+    SDL_GPUShader *made[] = { vs[0], vs[1], fs, guide, cover, trace, blur, water_vs, water_fs };
     for (size_t i = 0; i < SDL_arraysize(made); i++) if (made[i]) SDL_ReleaseGPUShader(R.gpu, made[i]);
     SDL_DestroyProperties(props);
     if (!ok) SDL_SetError("%s", why);
@@ -279,9 +290,14 @@ static bool make_pipelines(void) {
         .vs = flat_vs, .fs = flat_fs, .corners = { &flat_buffer, 1, flat_all, SDL_arraysize(flat_all) },
         .color = COLOR_FORMAT, .samples = R.samples, .blended = true, .two_sided = true,
     });
+    SDL_GPUShader *air_vs = load_shader(SHADER(air, vs_main), true, 3, 1, 0), *air_fs = load_shader(SHADER(air, fs_main), false, 0, 0, 0);
+    SDL_GPUShader *water_vs = load_shader(SHADER(water, vs_main), true, 2, 0, 0), *water_fs[2] = { load_shader(SHADER(water, fs_main), false, 3, 1, 0), load_shader(SHADER(water_rays, fs_main), false, 3, 2, 1) };
+    R.air = make_pipeline((Want){ .vs = air_vs, .fs = air_fs, .color = LIGHT_FORMAT, .samples = R.samples, .depth = true, .blended = true, .ready = true, .two_sided = true });
+    for (int i = 0; i < 2; i++) R.water[i] = make_water(water_vs, water_fs[i]);
+    ok = ok && R.air && R.water[0] && R.water[1];
     char why[512];
     SDL_strlcpy(why, SDL_GetError(), sizeof why);
-    SDL_GPUShader *made[] = { lit_vs[0], lit_vs[1], shadow_vs[0], shadow_vs[1], lit_fs, rays_fs, shadow_fs, cover_vs, film_fs, sky_fs, flat_vs, flat_fs };
+    SDL_GPUShader *made[] = { air_vs, air_fs, water_vs, water_fs[0], water_fs[1], lit_vs[0], lit_vs[1], shadow_vs[0], shadow_vs[1], lit_fs, rays_fs, shadow_fs, cover_vs, film_fs, sky_fs, flat_vs, flat_fs };
     for (size_t i = 0; i < SDL_arraysize(made); i++) if (made[i]) SDL_ReleaseGPUShader(R.gpu, made[i]);
     if (ok && R.sky && R.film && R.flat) return true;
     SDL_SetError("%s", why);
@@ -382,7 +398,7 @@ void render_close(void) {
         }
         for (int i = 0; i < 4; i++) SDL_ReleaseGPUGraphicsPipeline(R.gpu, R.first[i >> 1][i & 1]);
         for (int i = 0; i < 4; i++) SDL_ReleaseGPUGraphicsPipeline(R.gpu, R.guide[i >> 1][i & 1]);
-        SDL_GPUGraphicsPipeline *others[] = { R.trace, R.blur, R.shadow[0], R.shadow[1], R.lamp_shadow[0], R.lamp_shadow[1], R.sky, R.film, R.flat };
+        SDL_GPUGraphicsPipeline *others[] = { R.trace, R.blur, R.shadow[0], R.shadow[1], R.lamp_shadow[0], R.lamp_shadow[1], R.sky, R.film, R.flat, R.air, R.water[0], R.water[1], R.water[2] };
         for (size_t i = 0; i < SDL_arraysize(others); i++) SDL_ReleaseGPUGraphicsPipeline(R.gpu, others[i]);
         if (R.claimed) SDL_ReleaseWindowFromGPUDevice(R.gpu, R.window);
         SDL_DestroyGPUDevice(R.gpu);
@@ -594,6 +610,29 @@ uint32_t mesh_with_bones(const float *vertices, size_t floats, const uint32_t *i
     m.tree = rays_add_mesh(vertices, floats / CORNER_FLOATS, indices, count, bones);
     R.meshes[R.mesh_count++] = m;
     return R.mesh_count;
+}
+
+// Lets a mesh change its shape from frame to frame, as cloth does. Rays do not see it.
+int32_t render_soft(uint32_t mesh, int32_t corners) {
+    if (mesh == 0 || mesh > R.mesh_count || corners <= 0) return SDL_SetError("only a mesh that is loaded can be soft"), 0;
+    R.meshes[mesh - 1].soft = true;
+    R.meshes[mesh - 1].tree = 0;
+    R.meshes[mesh - 1].floats = (uint32_t)corners * CORNER_FLOATS;
+    return 1;
+}
+
+// Gives a soft mesh new corners, as many as it had.
+int32_t render_reshape(uint32_t mesh, const float *vertices, size_t floats) {
+    if (!R.gpu || mesh == 0 || mesh > R.mesh_count || !R.meshes[mesh - 1].soft || floats != R.meshes[mesh - 1].floats) return SDL_SetError("a new shape needs a soft mesh and as many corners as it has"), 0;
+    return gpu_upload(vertices, (uint32_t)floats * 4, R.meshes[mesh - 1].vertices, NULL, 0, 0, false) ? 1 : 0;
+}
+
+// How a texture is drawn: 1 with its see-through parts blended, as marks on walls, and 2 from both sides.
+int32_t render_drawn_as(uint32_t texture, int32_t how) {
+    if (texture == 0 || texture > R.texture_count) return SDL_SetError("a texture that is not loaded was to be drawn in another way"), 0;
+    R.textures[texture - 1].material.blended = how & 1;
+    R.textures[texture - 1].material.two_sided = how & 2;
+    return 1;
 }
 
 // `pixels` holds 4 bytes a pixel: red, green, blue, opacity. `pixelated` keeps square pixels when a
@@ -1056,6 +1095,38 @@ static void bounce_light(SDL_GPUCommandBuffer *cmd, const float *settings, const
     R.remembers = true;
 }
 
+// `effects` are drawn after everything solid. EFFECT_FLOATS numbers each: 1 for steam and the like or 2 for water, how many
+// specks there are, two spare, then what air.hlsl or water.hlsl wants to know.
+#define EFFECT_FLOATS 64
+static void draw_effects(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const float *settings, const float *effects, size_t count, int way) {
+    if (count == 0) return;
+    SDL_PushGPUVertexUniformData(cmd, 0, settings, 20 * sizeof(float));
+    int now = 0;
+    for (size_t i = 0; i < count; i++) {
+        const float *e = effects + i * EFFECT_FLOATS;
+        SDL_GPUTextureSamplerBinding t[] = { { .texture = R.shade, .sampler = R.compare }, { .texture = rays_thumbs(), .sampler = R.repeating } };
+        if (e[0] == 1.0f) {
+            if (now != 1) {
+                SDL_BindGPUGraphicsPipeline(pass, R.air);
+                SDL_PushGPUVertexUniformData(cmd, 2, settings + 48, LAMP_FLOATS * sizeof(float));
+                SDL_BindGPUVertexSamplers(pass, 0, t, 1);
+            }
+            SDL_PushGPUVertexUniformData(cmd, 1, e + 4, 44 * sizeof(float));
+            SDL_DrawGPUPrimitives(pass, (uint32_t)SDL_clamp(e[1], 0.0f, 200000.0f) * 6, 1, 0, 0);
+        } else {
+            if (now != 2) {
+                SDL_BindGPUGraphicsPipeline(pass, R.water[way]);
+                SDL_BindGPUFragmentSamplers(pass, 0, t, way ? 2 : 1);
+                if (way) rays_bind(pass);
+            }
+            SDL_PushGPUVertexUniformData(cmd, 1, e + 4, 8 * sizeof(float));
+            SDL_PushGPUFragmentUniformData(cmd, 1, e + 4, 48 * sizeof(float));
+            SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+        }
+        now = (int)e[0];
+    }
+}
+
 // Draws and shows one frame.
 //
 // `settings`, SETTING_FLOATS numbers: 0 the camera matrix, column by column; 16 where the camera is; 20 the sun
@@ -1064,8 +1135,8 @@ static void bounce_light(SDL_GPUCommandBuffer *cmd, const float *settings, const
 // scaled to the edge of the window; 44 rays to the sun for each pixel, or 0 for no ray tracing, how
 // large the sun looks, rays for each pixel of a mirror, and the size 3D is drawn at, from 0.25 to 1;
 // 48 how many lamps there are, 1 to let the card's ray tracing hardware do that work, with it
-// rays for each pixel for light that bounces or 0 for none, how strong the light of the sky is, then 16 for each, as in
-// common.hlsli.
+// rays for each pixel for light that bounces or 0 for none, how strong the light of the sky is, then 16 for each, and
+// after those the wet areas, as in common.hlsli.
 // `copies`: 20 numbers for each copy, which are the matrix that places it and its tint.
 // `batches`: 5 numbers each, which are a mesh, a texture, the first copy, how many copies, and 1 when
 // they are see-through.
@@ -1074,9 +1145,9 @@ static void bounce_light(SDL_GPUCommandBuffer *cmd, const float *settings, const
 // `layers`: 3 numbers each, which are a texture (or 0 for text and plain shapes), the first corner and
 // how many corners.
 int32_t render_frame(const float *settings, size_t settings_len, const float *copies, size_t floats, const uint32_t *batches, size_t batch_len,
-                     const float *models, size_t model_len, const float *shapes, size_t shape_len, const uint32_t *layers, size_t layer_len) {
+                     const float *models, size_t model_len, const float *shapes, size_t shape_len, const uint32_t *layers, size_t layer_len, const float *effects, size_t effect_len) {
     if (!R.gpu || settings_len != SETTING_FLOATS || floats % COPY_FLOATS != 0 || floats > UINT32_MAX / 8 || batch_len % 5 != 0 || model_len % MODEL_FLOATS != 0
-        || shape_len % FLAT_FLOATS != 0 || shape_len > UINT32_MAX / 8 || layer_len % 3 != 0) {
+        || shape_len % FLAT_FLOATS != 0 || shape_len > UINT32_MAX / 8 || layer_len % 3 != 0 || effect_len % EFFECT_FLOATS != 0) {
         SDL_SetError("render_frame needs an open renderer and whole copies, batches, models, shapes and layers");
         return 0;
     }
@@ -1089,7 +1160,7 @@ int32_t render_frame(const float *settings, size_t settings_len, const float *co
     for (size_t i = 0; i < batch_len && ok; i += 5) {
         const uint32_t *b = batches + i;
         ok = b[0] != 0 && b[0] <= R.mesh_count && b[1] != 0 && b[1] <= R.texture_count && b[2] <= count && b[3] <= count - b[2];
-        if (ok) ok = add_draw((Draw){ &R.meshes[b[0] - 1], &R.textures[b[1] - 1].material, b[2], b[3], -1, b[4] != 0 });
+        if (ok) ok = add_draw((Draw){ &R.meshes[b[0] - 1], &R.textures[b[1] - 1].material, b[2], b[3], -1, b[4] != 0 || R.textures[b[1] - 1].material.blended });
     }
     for (size_t i = 0; i < layer_len && ok; i += 3) {
         const uint32_t *l = layers + i;
@@ -1136,7 +1207,7 @@ int32_t render_frame(const float *settings, size_t settings_len, const float *co
         SDL_SetError("%s", why);
         if (!hard) return 0;
         rays_give_up(why);
-        return render_frame(settings, settings_len, copies, floats, batches, batch_len, models, model_len, shapes, shape_len, layers, layer_len);
+        return render_frame(settings, settings_len, copies, floats, batches, batch_len, models, model_len, shapes, shape_len, layers, layer_len, effects, effect_len);
     }
     const float *eye = settings + 16, *sun = settings + 20, *sky = settings + 24, *film = settings + 28, *ahead = settings + 32;
 
@@ -1228,6 +1299,8 @@ int32_t render_frame(const float *settings, size_t settings_len, const float *co
     SDL_PushGPUFragmentUniformData(cmd, 0, light, sizeof light);
     SDL_PushGPUFragmentUniformData(cmd, 2, settings + 48, LAMP_FLOATS * sizeof(float));
     draw_all(cmd, pass, hard ? HARD : traced ? TRACED : LIT, true);
+    // They are only right in light as in a photograph.
+    if (film[0] > 0.5f) draw_effects(cmd, pass, settings, effects, effect_len / EFFECT_FLOATS, hard ? 2 : traced ? 1 : 0);
     SDL_EndGPURenderPass(pass);
 
     // Onto film, with 2D on top.
