@@ -65,8 +65,8 @@ it may be used under the same licence. Models and sounds may have their own lice
 
 ## Making a release (for the owner)
 
-1. Write what is new in `CHANGELOG.md` under `## 0.2.0` and merge it.
-2. On GitHub: **Actions**, **Release**, **Run workflow**, and type `0.2.0`. After about half an hour there is a draft on the Releases page.
+1. Write what is new in `CHANGELOG.md` under `## 0.3.0` and merge it.
+2. On GitHub: **Actions**, **Release**, **Run workflow**, and type `0.3.0`. After about half an hour there is a draft on the Releases page.
 3. Download it, play it, then press **Edit** and **Publish release**.
 
 The games are locked with the secret `RELEASE_KEY` (Settings, Secrets and variables, Actions), which is the text in a `release.key`.
