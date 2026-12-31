@@ -1,0 +1,68 @@
+{
+  "things": [
+    {"kind": "start",
+     "look": [{"mesh": "tube", "color": "#e4572e", "size": [0.5, 0.8, 0.5]},
+              {"mesh": "ball", "color": "#ffd9b3", "at": [0, 0.8, 0], "size": [0.5, 0.5, 0.5]},
+              {"mesh": "box", "color": "#24405a", "at": [0, 0.98, 0.2], "size": [0.32, 0.12, 0.14]}],
+     "body": {"how": "mover", "size": [0.5, 1.3, 0.5]}},
+
+    {"kind": "wall",
+     "look": [{"mesh": "box", "color": "#8d939c"}],
+     "body": {"how": "solid"}},
+
+    {"kind": "box",
+     "look": [{"mesh": "box", "color": "#6f6253"}],
+     "body": {"how": "solid"}},
+
+    {"kind": "crate", "size": [0.9, 0.9, 0.9],
+     "look": [{"mesh": "box", "color": "#b98a52"}],
+     "body": {"how": "loose", "weight": 14}},
+
+    {"kind": "stone", "size": [0.22, 0.22, 0.22],
+     "look": [{"mesh": "ball", "color": "#d8d4c8"}],
+     "body": {"how": "loose", "shape": "ball", "weight": 2, "bounce": 0.4}},
+
+    {"kind": "cell", "spin": 90, "bob": 0.06,
+     "look": [{"mesh": "tube", "texture": "glowing", "color": "#58ffb0", "size": [0.26, 0.5, 0.26]}],
+     "lamp": {"color": "#58ffb0", "strength": 1.2, "reach": 3, "shadows": false, "at": [0, 0.6, 0]},
+     "body": {"how": "touch", "size": [0.9, 1.2, 0.9]}},
+
+    {"kind": "door",
+     "look": [{"mesh": "box", "color": "#2a2f36", "at": [-0.9, 0, 0], "size": [0.2, 2.4, 0.4]}, {"mesh": "box", "color": "#2a2f36", "at": [0.9, 0, 0], "size": [0.2, 2.4, 0.4]},
+              {"mesh": "box", "texture": "glowing", "color": "#ffffff", "at": [0, 2.3, 0], "size": [1.6, 0.12, 0.2]}],
+     "lamp": {"color": "#ffffff", "strength": 2, "reach": 5, "shadows": false, "at": [0, 2.1, 0.3]},
+     "body": {"how": "touch", "size": [1.6, 2, 1]}},
+
+    {"kind": "lamp",
+     "look": [{"mesh": "tube", "color": "#3a3f45", "size": [0.12, 2.2, 0.12]}, {"mesh": "ball", "texture": "glowing", "color": "#ffd08a", "at": [0, 2.15, 0], "size": [0.35, 0.35, 0.35]}],
+     "lamp": {"color": "#ffb765", "strength": 3.5, "reach": 8, "at": [0, 2.32, 0]},
+     "body": {"how": "solid", "size": [0.25, 2.5, 0.25]}},
+
+    {"kind": "guard post"},
+    {"kind": "hunter post"},
+
+    {"kind": "guard",
+     "look": [{"mesh": "tube", "texture": "metal", "color": "#5f7f9f", "size": [0.62, 1.1, 0.62]},
+              {"mesh": "tube", "color": "#24282d", "at": [0, 1.1, 0], "size": [0.5, 0.12, 0.5]},
+              {"mesh": "ball", "texture": "metal", "color": "#5f7f9f", "at": [0, 1.1800000000000002, 0], "size": [0.6, 0.6, 0.6]},
+              {"mesh": "box", "texture": "glowing", "color": "#8fd3ff", "at": [0, 1.4000000000000001, 0.24], "size": [0.34, 0.12, 0.14]}],
+     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.46, 0.34], "way": [0, -0.32, 1]},
+     "body": {"how": "mover", "size": [0.62, 1.7, 0.62]}},
+
+    {"kind": "hunter",
+     "look": [{"mesh": "tube", "texture": "metal", "color": "#8f5f5f", "size": [0.62, 1.3, 0.62]},
+              {"mesh": "tube", "color": "#24282d", "at": [0, 1.3, 0], "size": [0.5, 0.12, 0.5]},
+              {"mesh": "ball", "texture": "metal", "color": "#8f5f5f", "at": [0, 1.3800000000000001, 0], "size": [0.6, 0.6, 0.6]},
+              {"mesh": "box", "texture": "glowing", "color": "#8fd3ff", "at": [0, 1.6, 0.24], "size": [0.34, 0.12, 0.14]}],
+     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.6600000000000001, 0.34], "way": [0, -0.32, 1]},
+     "body": {"how": "mover", "size": [0.62, 1.7, 0.62]}},
+
+    {"kind": "sentinel",
+     "look": [{"mesh": "tube", "texture": "metal", "color": "#7f7f55", "size": [0.62, 1.5, 0.62]},
+              {"mesh": "tube", "color": "#24282d", "at": [0, 1.5, 0], "size": [0.5, 0.12, 0.5]},
+              {"mesh": "ball", "texture": "metal", "color": "#7f7f55", "at": [0, 1.58, 0], "size": [0.6, 0.6, 0.6]},
+              {"mesh": "box", "texture": "glowing", "color": "#8fd3ff", "at": [0, 1.8, 0.24], "size": [0.34, 0.12, 0.14]}],
+     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.8599999999999999, 0.34], "way": [0, -0.32, 1]},
+     "body": {"how": "mover", "size": [0.62, 1.7, 0.62]}}
+  ]
+}

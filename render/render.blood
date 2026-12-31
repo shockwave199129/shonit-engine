@@ -149,8 +149,22 @@ pub struct Figure {
     pub tint: u32 = 0xffffff
 }
 
+/// A lamp in a `real` scene, for `Scene.light`.
 @derive(Copy)
-priv struct Lamp { at: math.Vec3, reach: f32, color: Color }
+pub struct Lamp {
+    pub at: math.Vec3
+    pub color: u32 = 0xffd9a0
+    /// 1 lights what is a metre away about as brightly as daylight in the shade.
+    pub strength: f32 = 2.0
+    /// How many metres its light goes.
+    pub reach: f32 = 8.0
+    /// Whether walls and things stop its light. Things that glow by themselves do not, so a lamp may stand in its own glass.
+    pub shadows: bool = true
+    /// The angle of a spotlight in degrees, up to 150, or 0 for a lamp that shines all round.
+    pub cone: f32 = 0.0
+    /// Which way a spotlight shines.
+    pub way: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+}
 
 /// One frame: the 3D camera, the light and the things to draw. flat.blood has the 2D calls.
 pub struct Scene {
@@ -191,6 +205,10 @@ pub struct Scene {
     /// Light that behaves as in a photograph: bright things glow into white, and the sky has a sun in
     /// it. Suits model files. Without it, colours come out exactly as given.
     pub real: bool = false
+    /// With `real`, how much light comes from the sky all round, from 0 to 1. Indoors it is much less.
+    pub sky_power: f32 = 1.0
+    /// Whether lamps throw shadows. Players can turn it off with the other shadows.
+    pub lamp_shadows: bool = true
     /// With `real`, how strong the sun is and how much light the camera lets in.
     pub sun_power: f32 = 3.0
     pub exposure: f32 = 0.8
@@ -235,15 +253,14 @@ pub fn Scene.draw_clear(mut s: Scene, mesh: MeshId, texture: TextureId, at: math
     s.items.push(Item { mesh, texture, at, tint: rgba(tint, std.num.min<f32>(opacity, 0.999)) })
 }
 
-/// A light that shines all round, such as a lantern, in a `real` scene. It reaches `reach` metres and casts
-/// no shadows. The 16 that matter most are used. A `strength` of 1 lights what is a metre away about as
-/// brightly as daylight in the shade.
-pub fn Scene.lamp(mut s: Scene, at: math.Vec3, color: u32, strength: f32, reach: f32) {
-    let c = rgb(color)
-    s.lamps.push(Lamp { at, reach, color: Color { r: c.r * strength, g: c.g * strength, b: c.b * strength, a: 1.0 } })
-}
+/// A light that shines all round and through everything, such as a small flame, in a `real` scene. `light` can do more.
+pub fn Scene.lamp(mut s: Scene, at: math.Vec3, color: u32, strength: f32, reach: f32) { s.light(Lamp { at, color, strength, reach, shadows: false }) }
 
-/// Four numbers with how many lamps there are, then eight for each of 16.
+/// Adds a lamp or a spotlight to a `real` scene. The 16 nearest are used. Shadows have room for 5 lamps that shine all
+/// round, and a spotlight needs a sixth of that; when it runs out, those further away shine without shadows.
+pub fn Scene.light(mut s: Scene, l: Lamp) { if l.strength > 0.0 && l.reach > 0.3 { s.lamps.push(l) } }
+
+/// Four numbers with how many lamps there are, then twelve for each of 16.
 priv fn Scene.put_lamps(s: Scene, mut out: Vec<f32>) {
     let order: Vec<(u64, u64)> = []
     for n in 0..s.lamps.len() {
@@ -255,12 +272,19 @@ priv fn Scene.put_lamps(s: Scene, mut out: Vec<f32>) {
     }
     order.sort_unstable()
     let count = std.num.min<u64>(order.len(), 16)
-    for v in [count.to_f32(), if s.hardware { 1.0f32 } else { 0.0 }, std.num.min<u64>(s.bounce_count, 32).to_f32(), 0.0] { out.push(v) }
+    for v in [count.to_f32(), if s.hardware { 1.0f32 } else { 0.0 }, std.num.min<u64>(s.bounce_count, 32).to_f32(), std.num.clamp<f32>(s.sky_power, 0.0, 4.0)] { out.push(v) }
+    let square: u64 = 0
     for n: u64 in 0..16 {
         if n < count {
             let l = s.lamps[order[n].1]
-            for v in [l.at.x, l.at.y, l.at.z, l.reach, l.color.r, l.color.g, l.color.b, 0.0f32] { out.push(v) }
-        } else { for _ in 0..8 { out.push(0.0) } }
+            let c = rgb(l.color)
+            let needs: u64 = if l.cone > 0.0 { 1 } else { 6 }
+            let has = s.real && s.lamp_shadows && l.shadows && square + needs <= 32
+            let way = l.way.normalize_or_zero()
+            let half = if l.cone > 0.0 { std.f32.cos(std.num.clamp<f32>(l.cone, 2.0, 150.0) * 0.5 * 0.017453292) } else { -2.0 }
+            for v in [l.at.x, l.at.y, l.at.z, l.reach, c.r * l.strength, c.g * l.strength, c.b * l.strength, if has { (square + 1).to_f32() } else { 0.0 }, way.x, way.y, way.z, half] { out.push(v) }
+            if has { square += needs }
+        } else { for _ in 0..12 { out.push(0.0) } }
     }
 }
 

@@ -1,0 +1,90 @@
+/// Looking ahead by trying things out in the imagination, which is called Monte Carlo tree search.
+///
+/// The game gives a small copy of the situation, how one choice changes it, and how good an end is. `foresee` plays
+/// that through many times, tries what went well more often, and says which first choice is best. More tries make a
+/// cleverer opponent, and fewer an easier one.
+namespace engine
+
+/// How hard to think.
+@derive(Copy)
+pub struct Foresight {
+    /// How many times to play it through.
+    pub tries: u64 = 200
+    /// How many choices ahead to look.
+    pub depth: u64 = 10
+    /// How much to try what does not look good so far. More suits games of luck.
+    pub curious: f32 = 0.7
+}
+
+pub struct Foreseen {
+    /// The best first choice.
+    pub best: u64
+    /// How well each first choice went, from 0 to 1, and how often it was tried.
+    pub worth: Vec<f32>
+    pub tried: Vec<u64>
+}
+
+/// One situation that was reached: where its choices begin in the list, or 0 when it was not looked into yet.
+priv struct Branch { kids: u64, tried: u64, sum: f32 }
+
+/// `choices` is how many there are each time, numbered from 0. `step` makes one of them in the imagined situation,
+/// with whatever everybody else does meanwhile, and returns whether that is the end. `score` says how good an end is
+/// for the one who thinks, from 0 to 1.
+pub fn foresee<S: std.Storable + std.Clone>(start: S, how: Foresight, mut luck: Rng, choices: u64, step: |mut S, u64, mut Rng| -> bool, score: |S| -> f32) -> Foreseen {
+    let tree: Vec<Branch> = [Branch { kids: 0, tried: 0, sum: 0.0 }]
+    let count = std.num.max<u64>(choices, 1)
+    for _ in 0..std.num.max<u64>(how.tries, 1) {
+        let now = start.clone()
+        let way: Vec<u64> = [0]
+        let at: u64 = 0
+        let over = false
+        let known = true
+        for _ in 0..how.depth {
+            if over { break }
+            let choice: u64 = 0
+            if known {
+                if tree[at].kids == 0 {
+                    if at != 0 && tree[at].tried == 0 { known = false } else {
+                        tree[at].kids = tree.len()
+                        for _ in 0..count { tree.push(Branch { kids: 0, tried: 0, sum: 0.0 }) }
+                    }
+                }
+            }
+            if known {
+                let (first, all) = (tree[at].kids, std.f32.ln(tree[at].tried.to_f32() + 1.0))
+                let top: f32 = -1.0
+                // Beginning elsewhere each time is fair to choices that are equally good.
+                let turn = luck.next() % count
+                for k in 0..count {
+                    let c = (k + turn) % count
+                    let b = tree[first + c]
+                    let v = if b.tried == 0 { 1000.0 } else { b.sum / b.tried.to_f32() + how.curious * std.f32.sqrt(all / b.tried.to_f32()) }
+                    if v > top {
+                        top = v
+                        choice = c
+                    }
+                }
+                at = first + choice
+                way.push(at)
+            } else { choice = luck.next() % count }
+            over = step(mut now, choice, mut luck)
+        }
+        let worth = std.num.clamp<f32>(score(now), 0.0, 1.0)
+        for n in way {
+            tree[n].tried += 1
+            tree[n].sum += worth
+        }
+    }
+    let out = Foreseen { best: 0, worth: [], tried: [] }
+    let most: u64 = 0
+    for c in 0..count {
+        let b = tree[1 + c]
+        out.worth.push(if b.tried > 0 { b.sum / b.tried.to_f32() } else { 0.0 })
+        out.tried.push(b.tried)
+        if b.tried > most {
+            most = b.tried
+            out.best = c
+        }
+    }
+    move out
+}

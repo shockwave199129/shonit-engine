@@ -1,0 +1,5 @@
+{"first": [
+    {"name": "alarm", "all": [{"when": "sees you"}, {"do": "call the others"}, {"do": "watch you"}]},
+    {"name": "curious", "all": [{"when": "heard something"}, {"do": "turn to the noise"}, {"wait": 1.5}, {"do": "forget it"}]},
+    {"name": "on watch", "do": "look from side to side"}
+]}

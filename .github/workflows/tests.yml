@@ -35,12 +35,12 @@ jobs:
       - name: Build the games and the editor
         if: ${{ !cancelled() }}
         run: |
-          for game in archer showroom crystal dungeon cube; do blood build $game.main --release -o $game; done
+          for game in archer showroom crystal dungeon cube ai_lab; do blood build $game.main --release -o $game; done
           blood build studio.main --release -o shonit-editor
       - name: Make a new game of each kind
         run: xvfb-run -a -s "-screen 0 1280x800x24" bash .github/scripts/starters.sh ./shonit-editor
       - name: Start each of them
-        run: bash .github/scripts/try.sh pictures ./archer ./showroom ./crystal ./dungeon ./cube ./shonit-editor ./starter-3d ./starter-3d-editor ./starter-2d
+        run: bash .github/scripts/try.sh pictures ./archer ./showroom ./crystal ./dungeon ./cube ./ai_lab ./shonit-editor ./starter-3d ./starter-3d-editor ./starter-2d
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -66,7 +66,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
-          for game in archer showroom crystal dungeon cube; do blood build $game.main --release -o $game.exe; done
+          for game in archer showroom crystal dungeon cube ai_lab; do blood build $game.main --release -o $game.exe; done
           blood build studio.main --release -o editor.exe
       - name: Make a new game of each kind
         if: ${{ !cancelled() }}
@@ -87,14 +87,14 @@ jobs:
       - name: Build the games and the editor
         if: ${{ !cancelled() }}
         run: |
-          for game in archer showroom crystal dungeon cube; do blood build $game.main --release -o $game; done
+          for game in archer showroom crystal dungeon cube ai_lab; do blood build $game.main --release -o $game; done
           blood build studio.main --release -o shonit-editor
       - name: Make a new game of each kind
         if: ${{ !cancelled() }}
         run: bash .github/scripts/starters.sh ./shonit-editor
       - name: Start each of them
         if: ${{ !cancelled() }}
-        run: bash .github/scripts/try-mac.sh pictures ./archer ./showroom ./crystal ./dungeon ./cube ./shonit-editor ./starter-3d ./starter-3d-editor ./starter-2d
+        run: bash .github/scripts/try-mac.sh pictures ./archer ./showroom ./crystal ./dungeon ./cube ./ai_lab ./shonit-editor ./starter-3d ./starter-3d-editor ./starter-2d
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

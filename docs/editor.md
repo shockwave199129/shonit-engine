@@ -31,6 +31,30 @@ game with your changes. F2 again, or Quit in the game's menu, comes back.
 stop the player but are never drawn. The first save after starting the editor keeps the old file beside it, with `.bak`
 added. The editor has its own settings and saved games, so trying a level does not touch your real ones.
 
+### The light of a level
+
+**World light** shows the sun, the sky and the camera on the right. "Give this level its light" writes them into the level's file, and
+from then on they count instead of what the game's code says. Drag a number, or click it and type.
+
+| For | Try |
+|---|---|
+| Noon | Sun height 60, strength 3, light of the sky 1 |
+| Evening | Sun height 8, strength 2.5, sky colour 7f98c4 |
+| Night | Sun strength 0, sky colour 0b1220, light of the sky 0.6 |
+| A dark building | Sun strength 0, light of the sky 0.05 to 0.1, and lamps |
+
+A lamp is a thing like any other. Add one, and its strength, reach, colour and shadows are on the right, with lines that show how far it
+shines. "Cone" makes a spotlight of it, which shines down until you tilt the thing. **Bright view** lights a dark level while you work on it,
+and changes nothing in the game.
+
+Any kind of thing can shine. In `things.json`:
+
+```
+{"kind": "torch", "look": [...], "lamp": {"color": "#ffb765", "strength": 5, "reach": 9, "at": [0, 2, 0]}}
+```
+
+`cone`, `"shadows": false` and `way`, where a spotlight points inside the thing, go in there too. `scene.draw_world(world)` lights all of it, so a game needs no code for this.
+
 ### A game that you made by hand in the editor
 
 Games that begin with "New game" have an editor already. Another game whose level is an `engine.Level` file can be edited too:

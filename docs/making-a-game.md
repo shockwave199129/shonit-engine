@@ -125,6 +125,7 @@ of them, and takes the rest from its kind in `things.json`:
 | `look` | `[{"mesh": "box", "color": "#c98b4b"}]` | What it looks like: one or more meshes. `at` and `size` place each one |
 | `body` | `{"how": "solid", "size": [1, 1, 1]}` | `solid` to stand on, `mover` to fall and walk, `touch` to notice being touched |
 | `path` | `{"to": [6, 0.5, -10], "seconds": 3}` | Travels there and back, carrying whoever stands on it |
+| `lamp` | `{"color": "#ffb765", "strength": 5, "reach": 9}` | Shines, with shadows. [More](editor.md#the-light-of-a-level) |
 | `spin` | `115` | Turns, in degrees a second |
 | `bob` | `0.08` | Floats up and down |
 | `name` | `"lift"` | Lets code find this one thing |
@@ -173,7 +174,7 @@ setting the camera. Every number of a `Burst` can be changed. `a.glow(texture, 5
 
 `engine.Paths.new(world, reach, cell, wide)` makes a map of where walkers fit. `paths.lead_to(goal)` works
 out the ways to one goal, and `paths.way(place)` gives the direction from any place. One map serves any
-number of enemies.
+number of enemies. [Making characters think](ai.md) goes on from here, with behaviour trees and enemies that plan.
 
 `scene.hold_mouse = true` lets the mouse turn the view without dragging. `scene.project(place)` says where a
 3D place is in the window, for bars and names.

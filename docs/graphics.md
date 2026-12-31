@@ -50,8 +50,22 @@ that the player can turn it off in the menu.
 With `real` light, a low sun turns the light orange and paints an evening sky with clouds, the first stars
 and a moon. Try `scene.sun = math.Vec3.new(-0.8, 0.25, 0.4)`. `scene.lamp(place, 0xff8a34, 2.4, 7.5)` adds a
 light such as a lantern: its colour, its strength and how many metres it reaches. The 16 nearest count, and
-they cast no shadows. In a model file, a material that shines by itself (emission) glows, and one with the
+they go through walls. In a model file, a material that shines by itself (emission) glows, and one with the
 mark `"extras": {"leaves": "..."}` lets the sun shine through.
+
+### Lamps with shadows, and spotlights
+
+```blood
+scene.light(render.Lamp { at: place, color: 0xffb765, strength: 5.0, reach: 9.0 })
+scene.light(render.Lamp { at: place, color: 0xdcebff, strength: 14.0, reach: 14.0, cone: 60.0, way: math.Vec3.new(0.0, -1.0, 0.0) })
+```
+
+Walls, things and characters stop this light, with rays or without. The haze in the air is lit only where the light gets to, so a
+spotlight has a beam. What glows by itself throws no shadow, so a lamp may stand inside its own glass. There is room for
+the shadows of 5 lamps that shine all round; a spotlight needs a sixth of that. Those furthest away go without. Each lamp with
+shadows draws what is around it again, up to six times, so give a small lamp a small `reach` and `shadows: false`.
+
+`scene.sky_power` is how much light comes from the sky all round. In a closed room, set it to about 0.05 and `sun_power` to 0.
 
 Hills and other far things in a model file can carry the mark `"extras": {"scenery": "..."}`. Rays then pass them
 by, which saves a great deal of time.

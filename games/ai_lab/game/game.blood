@@ -1,0 +1,628 @@
+/// AI Lab: take the four green cells and leave by the bright door, without being caught by three robots.
+///
+/// It shows how characters see, hear, decide and walk with this engine. Press V to see what they think.
+///
+///   minds/*.json     what each robot does and when, as behaviour trees. Save one while the game runs, and it counts at once
+///   "senses" below   what a robot sees and hears
+///   "act" below      how it does what its mind wants
+///   "foresee" below  how the hunter thinks ahead, by playing the chase through in its imagination
+namespace ai_lab.game
+
+/// What each kind of thing is like, the level, then a mind for each kind of robot.
+pub const FILES: [str; 5] = ["games/ai_lab/things.json", "games/ai_lab/levels/level1.json", "games/ai_lab/minds/guard.json", "games/ai_lab/minds/hunter.json", "games/ai_lab/minds/sentinel.json"]
+
+const ROBOTS: [str; 3] = ["guard", "hunter", "sentinel"]
+/// What a mind may ask, and what it may want.
+const QUESTIONS: [str; 4] = ["sees you", "is after you", "knows where you were", "heard something"]
+const ACTIONS: [str; 13] = ["walk the round", "chase", "cut you off", "wait for you", "go there", "go and listen", "look round", "forget it", "call the others", "watch you", "turn to the noise", "look from side to side", "stand still"]
+
+const RUN: f32 = 4.4
+const SNEAK: f32 = 2.0
+const JUMP: f32 = 7.0
+/// How far a robot sees and how wide, as its light shows, and how far away running feet are heard.
+const FAR: f32 = 10.0
+const WIDE: f32 = 58.0
+const STEPS_HEARD: f32 = 4.5
+/// Walking and hunting.
+const STROLL: f32 = 1.7
+const HURRY: f32 = 3.9
+/// How hard the hunter thinks. Fewer tries make it easier.
+const THINKING: engine.Foresight = engine.Foresight { tries: 120, depth: 10, curious: 0.5 }
+
+/// Everything that is loaded once.
+pub struct Art { pub names: render.Library, white: render.TextureId, tiles: render.TextureId, floor: render.MeshId, coin: render.SoundId, notice: render.SoundId, alarm: render.SoundId, clack: render.SoundId, caught: render.SoundId, won: render.SoundId }
+
+/// One robot, with what it knows.
+struct Robot {
+    id: engine.EntityId
+    /// Which of `ROBOTS`.
+    kind: u64
+    mood: engine.Mood
+    walker: engine.Walker
+    ways: engine.Paths
+    /// Where `ways` leads.
+    goal: math.Vec3
+    /// The places of its round, and which is next.
+    round: Vec<math.Vec3>
+    next: u64 = 0
+    /// Which way it looked at the start, and looks now.
+    first_turn: f32
+    turn: f32
+    sees: bool = false
+    /// From 0, unaware, to 1, sure.
+    sure: f32 = 0.0
+    /// Where it saw you last, and how long ago.
+    last: Option<math.Vec3> = Option.None
+    since: f32 = 99.0
+    heard: Option<math.Vec3> = Option.None
+    /// Seconds in the present action.
+    busy: f32 = 0.0
+    /// What the hunter thinks its choices are worth.
+    worth: Vec<f32> = []
+}
+
+pub struct Game {
+    pub art: Art
+    texts: Vec<str>
+    /// What is wrong with a file, or nothing.
+    problem: str = ""
+    pub world: engine.World = engine.World.new()
+    me: Option<engine.EntityId> = Option.None
+    minds: Vec<engine.Mind> = []
+    robots: Vec<Robot> = []
+    ways: Option<engine.Paths> = Option.None
+    door: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Stones that lie about, oldest first.
+    stones: Vec<engine.EntityId> = []
+    wait: f32 = 0.0
+    /// The player's speed in the last step, for whoever thinks ahead.
+    pace: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    quiet: bool = false
+    tries: u64 = 1
+    won: bool = false
+    /// Seconds left of the red flash after being caught.
+    flash: f32 = 0.0
+    steps: u64 = 0
+    luck: engine.Rng
+    /// Shows what the robots think.
+    pub show: bool = false
+    yaw: f32 = 0.0
+    pitch: f32 = 0.75
+    free: f32 = 1.0
+    pub menu: render.GameMenu
+}
+
+// ---- Loading ----
+
+fn load(mut a: render.Assets) -> Art {
+    // The shapes that things.json can name. They stand on the ground, so they are moved up by half.
+    let names = render.Library.new()
+    let box = render.MeshData.box(1.0, 1.0, 1.0)
+    box.shift(0.0, 0.5, 0.0)
+    names.mesh("box", a.mesh(move box))
+    let ball = render.MeshData.ball(0.5, 24)
+    ball.shift(0.0, 0.5, 0.0)
+    names.mesh("ball", a.mesh(move ball))
+    names.mesh("tube", a.mesh(render.MeshData.tube(0.5, 0.5, 1.0, 24)))
+    names.mesh("cone", a.mesh(render.MeshData.tube(0.5, 0.0, 1.0, 24)))
+
+    // Pictures made in code. A file works too: a.image_file("games/ai_lab/models/wood.png")
+    let white = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+    a.finish(white, 0.0, 0.7)
+    names.texture("white", white)
+    let shiny = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+    a.finish(shiny, 0.7, 0.35)
+    names.texture("metal", shiny)
+    let glowing = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+    a.glow(glowing, 3.0)
+    names.texture("glowing", glowing)
+    let tiles = a.image(render.Image.paint(64, 64, { (x: u64, y: u64) -> u32 => if (x / 32 + y / 32) % 2 == 0 { 0x51565c } else { 0x5a6067 } }))
+    a.finish(tiles, 0.2, 0.45)
+
+    Art {
+        names: move names, white, tiles
+        floor: a.mesh(render.MeshData.floor(26.0, 13.0))
+        coin: a.sound(render.SoundData.make(0.5, { t => (render.tone(740.0, t) + render.tone(1110.0, t) * 0.5) * render.fade(0.12, t) * 0.3 }))
+        notice: a.sound(render.SoundData.make(0.3, { t => render.tone(if t < 0.09 { 520.0 } else { 780.0 }, t) * render.fade(0.09, t) * 0.4 }))
+        alarm: a.sound(render.SoundData.make(1.0, { t => render.tone(620.0 + render.tone(5.0, t) * 160.0, t) * render.fade(0.5, t) * 0.4 }))
+        clack: a.sound(render.SoundData.make(0.12, { t => (render.noise(2400.0, t) * 0.6 + render.tone(310.0, t)) * render.fade(0.02, t) * 0.6 }))
+        caught: a.sound(render.SoundData.make(0.9, { t => render.tone(300.0 - t * 220.0, t) * render.fade(0.25, t) * 0.5 }))
+        won: a.sound(render.SoundData.make(1.2, { t => render.tone(if t < 0.15 { 523.0 } else if t < 0.3 { 659.0 } else if t < 0.45 { 784.0 } else { 1047.0 }, t) * render.fade(0.4, t) * 0.35 }))
+    }
+}
+
+/// Loads everything and starts the game.
+pub fn create(mut a: render.Assets) -> Game needs { render.Host } {
+    let menu = render.GameMenu.new(false)
+    menu.let_change([
+        engine.Control.new("Forwards", .Char('w'), .PadUp), engine.Control.new("Left", .Char('a'), .PadLeft)
+        engine.Control.new("Backwards", .Char('s'), .PadDown), engine.Control.new("Right", .Char('d'), .PadRight)
+        engine.Control.new("Sneak", .Shift, .PadLeftBumper), engine.Control.new("Jump", .Space, .PadA), engine.Control.new("Throw a stone", .MouseLeft, .PadRightTrigger)
+        engine.Control.new("Show thoughts", .Char('v'), .PadY)
+    ])
+    start(load(mut a), a.texts(), move menu)
+}
+
+/// A new game from the texts of the files. When one has a mistake, the game shows it instead.
+fn start(move art: Art, move texts: Vec<str>, move menu: render.GameMenu) -> Game {
+    let g = Game { art: move art, texts: move texts, menu: move menu, luck: engine.Rng.new(7) }
+    g.build() catch { engine.BadLevel { why } => { g.problem = move why } }
+    move g
+}
+
+fn Game.build(mut g: Game) fails { engine.BadLevel } {
+    for n in 0..ROBOTS.len() {
+        g.minds.push(read_mind(g.texts[2 + n]) catch { engine.BadMind { why } => fail engine.BadLevel { why: "In minds/${ROBOTS[n]}.json:\n$why" } })
+    }
+    let w = g.art.names.build(g.texts[1], g.texts[0])?
+    let (starts, doors) = (w.of_kind("start"), w.of_kind("door"))
+    if starts.len() != 1 || doors.len() != 1 { fail engine.BadLevel { why: "There must be exactly one \"start\" and one \"door\"." } }
+    w.gravity = 20.0
+    g.me = .Some(starts[0])
+    g.yaw = 0.0
+    g.door = w.get(doors[0]).pos
+    let ways = engine.Paths.for_walker(w, engine.Walks { reach: 14.0, cell: 0.4, wide: 0.7 })
+    for kind in 0..ROBOTS.len() {
+        // The posts of a round have numbers for names.
+        let posts: Vec<(str, math.Vec3)> = []
+        for id in w.of_kind("${ROBOTS[kind]} post") { posts.push((w.get(id).name.clone(), w.get(id).pos)) }
+        let round: Vec<math.Vec3> = []
+        for n in 1..posts.len() + 1 { for (name, at) in posts { if name == "$n" { round.push(at) } } }
+        for id in w.of_kind(ROBOTS[kind]) {
+            let e = w.get(id)
+            g.robots.push(Robot { id, kind, mood: engine.Mood.new(), walker: engine.Walker.new(STROLL), ways: ways.clone(), goal: e.pos, round: round.clone(), first_turn: e.turn, turn: e.turn })
+        }
+    }
+    g.ways = .Some(move ways)
+    g.world = move w
+}
+
+fn read_mind(text: str) -> engine.Mind fails { engine.BadMind } {
+    let m = engine.Mind.parse(text)?
+    m.check(ACTIONS, QUESTIONS)?
+    move m
+}
+
+fn Game.restart(mut g: Game) {
+    let (tries, show, yaw, pitch) = (g.tries, g.show, g.yaw, g.pitch)
+    g = start(g.art.clone(), g.texts.clone(), g.menu.clone())
+    g.tries = tries
+    g.show = show
+    g.yaw = yaw
+    g.pitch = pitch
+}
+
+/// Where the player's feet are.
+pub fn Game.feet(g: Game) -> math.Vec3 {
+    let .Some(me) = g.me else { return math.Vec3.ZERO }
+    g.world.get(me).pos
+}
+
+/// How many cells are still there.
+pub fn Game.left(g: Game) -> u64 { g.world.of_kind("cell").len() }
+
+// ---- What happens, 60 times a second ----
+
+pub fn update(mut g: Game, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host, physics.Solver } {
+    match g.menu.update(i) {
+        .Restart => {
+            g.tries = 1
+            g.restart()
+        }
+        .Quit => return .Quit
+        _ => {}
+    }
+    a.use(g.menu.settings)
+    // A file that is saved while the game runs counts at once.
+    for n in 0..g.texts.len() {
+        if i.new_text(n) is .Some(text) {
+            g.texts[n] = move text
+            g.restart()
+        }
+    }
+    if g.menu.open { return .Continue }
+    let i = g.menu.controls.translate(i)
+    let .Some(me) = g.me else { return .Continue }
+    if i.pressed(.Char('v')) || i.pressed(.PadY) { g.show = !g.show }
+    let fast = g.menu.settings.look_speed
+    g.yaw -= (i.mouse_dx * 0.0028 + i.look_x * 0.045) * fast
+    let up = if g.menu.settings.flip_look { 0.0 - fast } else { fast }
+    g.pitch = std.num.clamp<f32>(g.pitch + (i.mouse_dy * 0.0025 + i.look_y * 0.03) * up, 0.15, 1.4)
+    if g.flash > 0.0 { g.flash -= engine.STEP }
+    if g.won { return .Continue }
+    g.steps += 1
+    g.walk(me, i, mut a)
+    physics.step(mut g.world)
+    g.noises(mut a)
+    for n in 0..g.robots.len() {
+        // Eyes and thoughts ten times a second, not all in the same step. Feet always.
+        if (g.steps + n * 2) % 6 == 0 {
+            g.senses(n, mut a)
+            g.think(n)
+        }
+        g.act(n, mut a)
+    }
+    g.touch(me, mut a)
+    let head = g.feet().add(math.Vec3.new(0.0, 1.3, 0.0))
+    // Walls hold the camera back, robots and crates do not.
+    g.free = 1.0
+    if physics.look(g.world, head, head.add(g.behind().scale(BACK)), g.me) is .Some(s) {
+        let still = match s.id { .Some(id) => match g.world.get(id).body { .Some(b) => b.how == .Solid, .None => true }, .None => true }
+        if still { g.free = s.far }
+    }
+    .Continue
+}
+
+/// The player walks, sneaks, jumps and throws.
+fn Game.walk(mut g: Game, me: engine.EntityId, i: engine.Input, mut a: render.Audio) {
+    let (x, y) = i.walk()
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    g.quiet = i.down(.Shift) || i.down(.PadLeftBumper) || (x * x + y * y) < 0.3
+    let speed = if g.quiet { SNEAK } else { RUN }
+    let (vx, vz) = ((c * x + s * y) * speed, (c * y - s * x) * speed)
+    g.pace = math.Vec3.new(vx, 0.0, vz)
+    let jump = g.world.get(me).grounded && (i.pressed(.Space) || i.pressed(.PadA))
+    g.world.edit(me, { mut e =>
+        e.vel = math.Vec3.new(vx, if jump { JUMP } else { e.vel.y }, vz)
+        if x != 0.0 || y != 0.0 { e.turn = std.f32.atan2(vx, vz) }
+    })
+    g.wait -= engine.STEP
+    if (i.mouse_hit || i.pressed(.PadRightTrigger)) && g.wait <= 0.0 {
+        g.wait = 0.8
+        let way = g.behind().scale(-1.0)
+        if g.world.make("stone", g.feet().add(math.Vec3.new(way.x * 0.6, 1.2, way.z * 0.6))) is .Some(id) {
+            g.world.edit(id, { mut e => e.vel = math.Vec3.new(way.x * 11.0, 4.5, way.z * 11.0) })
+            g.stones.push(id)
+            if g.stones.len() > 6 {
+                g.world.remove(g.stones[0])
+                g.stones = g.stones[1..g.stones.len()].to_vec()
+            }
+        }
+    }
+}
+
+/// A stone that hits something, and running feet, are heard by whoever is near.
+fn Game.noises(mut g: Game, mut a: render.Audio) {
+    let all: Vec<(math.Vec3, f32)> = []
+    for h in g.world.hits {
+        let stone = false
+        for id in [h.a, h.b] { if id is .Some(x) { if g.world.alive(x) { if g.world.get(x).kind == "stone" { stone = true } } } }
+        if stone && h.speed > 2.5 {
+            all.push((h.at, 9.0))
+            a.play_as(g.art.clack, std.num.min<f32>(h.speed / 9.0, 1.0), 1.0, 0.0)
+        }
+    }
+    if !g.quiet && g.steps % 12 == 0 { all.push((g.feet(), STEPS_HEARD)) }
+    for (at, far) in all {
+        for n in 0..g.robots.len() { if g.world.get(g.robots[n].id).pos.sub(at).length() < far { g.robots[n].heard = .Some(at) } }
+    }
+}
+
+/// What a robot sees and how sure it is, ten times a second.
+fn Game.senses(mut g: Game, n: u64, mut a: render.Audio) needs { physics.Solver } {
+    let r = g.robots[n].clone()
+    let at = g.world.get(r.id).pos
+    let (eye, you) = (at.add(math.Vec3.new(0.0, 1.45, 0.0)), g.feet())
+    let (s, c) = std.f32.sin_cos(r.turn)
+    let far = you.sub(at).length()
+    // The head or the body has to be in the light, and nothing in between. Right beside it, it feels you.
+    r.sees = false
+    for high in [1.1f32, 0.5] {
+        let there = you.add(math.Vec3.new(0.0, high, 0.0))
+        if (engine.in_view(eye, math.Vec3.new(s, 0.0, c), math.Vec3.new(there.x, eye.y, there.z), FAR, WIDE) || (far < 1.6 && !g.quiet)) && blocked(g.world, eye, there, r.id, g.me) == false { r.sees = true }
+    }
+    let before = r.sure
+    // The nearer, the sooner. Forgetting takes longer.
+    r.sure = std.num.clamp<f32>(if r.sees { r.sure + 0.1 * (0.8 + 9.0 / std.num.max<f32>(far, 1.0)) } else { r.sure - 0.04 }, 0.0, 1.0)
+    if r.sees && r.sure >= 1.0 {
+        r.last = .Some(you)
+        r.since = 0.0
+        if before < 1.0 { a.play(g.art.notice) }
+    } else { r.since += 0.1 }
+    g.robots[n] = move r
+}
+
+/// Whether a wall or a box is between two places. The two themselves do not count.
+fn blocked(w: engine.World, a: math.Vec3, b: math.Vec3, from: engine.EntityId, to: Option<engine.EntityId>) -> bool needs { physics.Solver } {
+    match physics.look(w, a, b, .Some(from)) { .Some(s) => s.id != to && s.far < 0.97, .None => false }
+}
+
+/// Asks its mind what to do.
+fn Game.think(mut g: Game, n: u64) {
+    let r = g.robots[n].clone()
+    let sees = r.sees && r.sure >= 1.0
+    let (after, knows, heard) = (sees || (r.last is .Some(_) && r.since < 4.0), r.last is .Some(_), r.heard is .Some(_))
+    let at = g.world.get(r.id).pos
+    let luck = engine.Rng.new(g.luck.next())
+    let seen: engine.Foreseen = if r.kind == 1 && after { g.foresee(at, r.last ?? at, mut luck) } else { engine.Foreseen { best: 0, worth: [], tried: [] } }
+    let _ = g.minds[r.kind].think(mut r.mood, 0.1, { q => match q { "sees you" => sees, "is after you" => after, "knows where you were" => knows, _ => heard } }, { _names => seen.best })
+    if r.mood.fresh { r.busy = 0.0 }
+    r.worth = seen.worth.clone()
+    g.robots[n] = move r
+}
+
+/// The chase as the hunter imagines it: only places, half a second at a time.
+struct Chase { robot: math.Vec3, you: math.Vec3, goal: math.Vec3, time: f32, caught: bool, away: bool }
+
+/// Plays the chase through many times: running after you, going where you are going, or waiting. You run to the
+/// nearest cell, or to the door, and sometimes just away.
+fn Game.foresee(g: Game, at: math.Vec3, you: math.Vec3, mut luck: engine.Rng) -> engine.Foreseen {
+    let goals: Vec<math.Vec3> = []
+    for id in g.world.of_kind("cell") { goals.push(g.world.get(id).pos) }
+    if goals.len() == 0 { goals.push(g.door) }
+    // The way you run says where to.
+    let ahead = you.add(g.pace.scale(0.8))
+    let goal = goals[0]
+    for x in goals { if x.sub(ahead).length() < goal.sub(ahead).length() { goal = x } }
+    let .Some(ways) = g.ways else { return engine.Foreseen { best: 0, worth: [], tried: [] } }
+    engine.foresee(Chase { robot: at, you, goal, time: 0.0, caught: false, away: false }, THINKING, mut luck, 3, { mut c, choice, mut luck =>
+        c.time += 0.5
+        let flee = c.you.sub(c.robot)
+        let run = if flee.length() < 3.0 && luck.next() % 3 != 0 { flee } else { c.goal.sub(c.you) }
+        c.you = slip(ways, c.you, run, RUN * 0.5)
+        let to = match choice { 0 => c.you, 1 => c.goal, _ => c.robot }
+        c.robot = slip(ways, c.robot, to.sub(c.robot), HURRY * 0.5)
+        c.caught = c.robot.sub(c.you).length() < 1.3
+        c.away = !c.caught && c.you.sub(c.goal).length() < 0.8
+        c.caught || c.away
+    }, { c => if c.caught { 1.0 - c.time * 0.06 } else if c.away { 0.0 } else { 0.4 / (1.0 + c.robot.sub(c.you).length() * 0.3) } })
+}
+
+/// Goes some metres, or past what is in the way.
+fn slip(ways: engine.Paths, at: math.Vec3, to: math.Vec3, far: f32) -> math.Vec3 {
+    let long = std.num.min<f32>(to.length(), far)
+    let way = to.normalize_or_zero().scale(long)
+    for turn in [0.0f32, 0.8, -0.8, 1.6, -1.6] {
+        let (s, c) = std.f32.sin_cos(turn)
+        let there = math.Vec3.new(at.x + way.x * c + way.z * s, 0.0, at.z + way.z * c - way.x * s)
+        if ways.free(there) && ways.free(at.add(there).scale(0.5)) { return there }
+    }
+    at
+}
+
+/// Does what its mind wants, in every step.
+fn Game.act(mut g: Game, n: u64, mut a: render.Audio) {
+    let r = g.robots[n].clone()
+    let at = g.world.get(r.id).pos
+    let you = r.last ?? g.feet()
+    let now = r.mood.now()
+    let first = r.busy == 0.0
+    r.busy += engine.STEP
+    let to: Option<math.Vec3> = .None
+    let face: Option<f32> = .None
+    r.walker.speed = HURRY
+    match now {
+        "walk the round" => {
+            r.walker.speed = STROLL
+            if r.round.len() > 0 {
+                to = .Some(r.round[r.next])
+                if at.sub(r.round[r.next]).length() < 0.7 { r.next = (r.next + 1) % r.round.len() }
+            }
+        }
+        "chase" | "go there" => to = .Some(you)
+        "cut you off" => {
+            // Where you seem to be going.
+            let ahead = you.add(g.pace.scale(0.8))
+            let goal = g.door
+            let near: f32 = if g.left() == 0 { 0.0 } else { 999.0 }
+            for id in g.world.of_kind("cell") {
+                let p = g.world.get(id).pos
+                if p.sub(ahead).length() < near {
+                    near = p.sub(ahead).length()
+                    goal = p
+                }
+            }
+            to = .Some(goal)
+        }
+        "wait for you" | "watch you" => face = .Some(std.f32.atan2(you.x - at.x, you.z - at.z))
+        "go and listen" => {
+            r.walker.speed = STROLL * 1.4
+            to = r.heard
+        }
+        "turn to the noise" => {
+            if r.heard is .Some(p) { face = .Some(std.f32.atan2(p.x - at.x, p.z - at.z)) }
+            if r.busy > 1.0 { r.mood.done() }
+        }
+        "look round" => {
+            face = .Some(r.turn + (if r.busy < 1.0 { 0.9 } else { -0.9 }))
+            if r.busy > 2.8 { r.mood.done() }
+        }
+        "look from side to side" => face = .Some(r.first_turn + std.f32.sin(g.steps.to_f32() * engine.STEP * 0.7) * 0.9)
+        "forget it" => {
+            r.last = .None
+            r.heard = .None
+            r.mood.done()
+        }
+        "call the others" => {
+            if first {
+                a.play(g.art.alarm)
+                for m in 0..g.robots.len() { if m != n {
+                    g.robots[m].last = .Some(you)
+                    g.robots[m].since = 0.0
+                } }
+            }
+            face = .Some(std.f32.atan2(you.x - at.x, you.z - at.z))
+            if r.busy > 0.7 { r.mood.done() }
+        }
+        _ => {}
+    }
+    let vel = math.Vec3.ZERO
+    if to is .Some(goal) {
+        // The map of ways is worked out anew when the goal has moved, but not in every step.
+        if goal.sub(r.goal).length() > 0.5 || (first && r.busy < 0.1) {
+            if (g.steps + n) % 6 == 0 || first {
+                r.goal = goal
+                r.ways.lead_to(goal)
+            }
+        }
+        let others: Vec<math.Vec3> = []
+        for m in 0..g.robots.len() { if m != n { others.push(g.world.get(g.robots[m].id).pos) } }
+        vel = r.walker.steer(r.ways, at, r.goal, others.view_of(), engine.STEP)
+        if vel.length() > 0.3 { face = .Some(std.f32.atan2(vel.x, vel.z)) }
+        if now == "go there" || now == "go and listen" {
+            if r.walker.there || r.walker.lost || r.busy > 12.0 { r.mood.done() }
+        }
+    }
+    if face is .Some(want) {
+        // Turns the short way, and quicker when it hunts.
+        let (os, oc) = std.f32.sin_cos(want - r.turn)
+        let quick = (if r.sure >= 1.0 { 5.0 } else { 2.4 }) * engine.STEP
+        r.turn += std.num.clamp<f32>(std.f32.atan2(os, oc), 0.0 - quick, quick)
+    }
+    // Its light says what it feels: blue is calm, yellow is not sure, red hunts.
+    let color: u32 = if r.sure >= 1.0 || r.mood.trail.starts_with("hunting") || r.mood.trail.starts_with("alarm") { 0xff4a3c } else if r.sure > 0.15 || !r.mood.trail.starts_with("on ") { 0xffc648 } else { 0xa8dcff }
+    let turn = r.turn
+    g.world.edit(r.id, { mut e =>
+        e.vel = math.Vec3.new(vel.x, e.vel.y, vel.z)
+        e.turn = turn
+        if e.lamp is .Some(l) {
+            let lit = l
+            lit.color = color
+            e.lamp = .Some(lit)
+        }
+        e.parts[3].tint = color
+    })
+    g.robots[n] = move r
+}
+
+/// Cells, the door, and being caught.
+fn Game.touch(mut g: Game, me: engine.EntityId, mut a: render.Audio) {
+    for id in g.world.touched_by(me) {
+        let kind = g.world.get(id).kind.clone()
+        if kind == "cell" {
+            g.world.remove(id)
+            a.play(g.art.coin)
+        }
+        if kind == "door" && g.left() == 0 {
+            g.won = true
+            a.play(g.art.won)
+        }
+    }
+    for r in g.robots {
+        if r.sure >= 1.0 && g.world.get(r.id).pos.sub(g.feet()).length() < 1.05 {
+            a.play(g.art.caught)
+            a.rumble(0.9, 0.4)
+            g.tries += 1
+            g.restart()
+            g.flash = 1.2
+            return
+        }
+    }
+}
+
+// ---- What is seen ----
+
+/// How far the camera is behind the player.
+const BACK: f32 = 8.0
+
+/// The way from the player to the camera.
+fn Game.behind(g: Game) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let (ps, pc) = std.f32.sin_cos(g.pitch)
+    math.Vec3.new(s * pc, ps, c * pc)
+}
+
+pub fn draw(g: Game, mut f: render.Scene) {
+    if g.me is .None {
+        f.sky = 0x1d3140
+        f.text("A file has a mistake", 40.0, 84.0, 30.0, render.rgb(0xffffff))
+        f.text(g.problem, 40.0, 140.0, 18.0, render.rgb(0xffb4a8))
+        f.text("Fix it and save. The game starts by itself.", 40.0, 260.0, 16.0, render.rgb(0xa9d8f0))
+        return
+    }
+    g.light(mut f)
+    let p = g.feet()
+    f.hold_mouse = !g.menu.open
+    f.target = math.Vec3.new(p.x, p.y + 1.2, p.z)
+    f.eye = f.target.add(g.behind().scale(std.num.max<f32>(g.free * BACK - 0.3, 1.2)))
+    g.draw_level(mut f)
+    if g.show { g.draw_thoughts(mut f) }
+
+    let white = render.rgb(0xffffff)
+    let left = g.left()
+    f.rect(16.0, 16.0, 330.0, 38.0, render.rgba(0x05090c, 0.7))
+    f.text("${if left > 0 { "Cells left: $left" } else { "Now to the door!" }}     Try ${g.tries}", 30.0, 24.0, 18.0, white)
+    if g.flash > 0.0 {
+        f.rect(0.0, 0.0, f.w, f.h, render.rgba(0xd02a20, std.num.min<f32>(g.flash * 0.4, 0.4)))
+        f.text_middle("Caught!", f.h * 0.4, 40.0, white)
+    }
+    if g.won {
+        f.rect(0.0, f.h * 0.35, f.w, 100.0, render.rgba(0x05090c, 0.8))
+        f.text_middle("You got away! It took ${g.tries} ${if g.tries == 1 { "try" } else { "tries" }}.", f.h * 0.35 + 30.0, 34.0, white)
+    }
+    if !g.menu.open {
+        f.rect(0.0, f.h - 34.0, f.w, 34.0, render.rgba(0x05090c, 0.6))
+        f.text("WASD run, which they hear   Shift sneak   Space jump   Click throws a stone, which they go and look at   V shows their thoughts   Esc menu", 18.0, f.h - 26.0, 13.0, render.rgb(0xc9dbe6))
+    }
+    if g.menu.settings.show_fps { f.text("${f.fps} fps", f.w - 80.0, 16.0, 14.0, white) }
+    g.menu.draw(mut f)
+}
+
+/// The light when the level's file has none of its own. The editor uses this too.
+pub fn Game.light(g: Game, mut f: render.Scene) {
+    f.real = true
+    f.use(g.menu.settings)
+}
+
+/// The floor and everything on it. The editor uses this too.
+pub fn Game.draw_level(g: Game, mut f: render.Scene) {
+    f.draw(g.art.floor, g.art.tiles, math.Mat4.IDENTITY, 0xffffff)
+    f.draw_world(g.world)
+}
+
+/// A line on the floor, when both ends are before the camera.
+fn line(mut f: render.Scene, a: math.Vec3, b: math.Vec3, wide: f32, c: render.Color) {
+    if f.project(a) is .Some(p) { if f.project(b) is .Some(q) { f.line(p.0, p.1, q.0, q.1, wide, c) } }
+}
+
+/// What the robots think: where nobody can walk, where each is going, and why.
+fn Game.draw_thoughts(g: Game, mut f: render.Scene) {
+    if g.ways is .Some(ways) {
+        for q in ways.shut_near(g.feet(), 7.0) {
+            let m = math.Vec3.new(q.x, 0.03, q.z)
+            line(mut f, m.add(math.Vec3.new(-0.14, 0.0, -0.14)), m.add(math.Vec3.new(0.14, 0.0, 0.14)), 1.0, render.rgba(0xff5a4a, 0.5))
+        }
+    }
+    for r in g.robots {
+        let at = g.world.get(r.id).pos
+        let now = r.mood.now()
+        let color = if r.sure >= 1.0 { render.rgb(0xff6a5c) } else if r.sure > 0.15 || r.heard is .Some(_) { render.rgb(0xffd060) } else { render.rgb(0x9fdcff) }
+        if r.walker.speed > 0.0 && ["chase", "cut you off", "walk the round", "go there", "go and listen"].to_vec().contains(now) {
+            // The way it will go, step by step.
+            let from = math.Vec3.new(at.x, 0.05, at.z)
+            for _ in 0..70 {
+                let .Some(way) = r.ways.way(from) else { break }
+                let next = from.add(way.scale(0.4))
+                line(mut f, from, next, 2.5, color)
+                from = next
+            }
+        }
+        if r.last is .Some(p) {
+            for (x, z) in [(0.3f32, 0.3f32), (0.3, -0.3)] { line(mut f, math.Vec3.new(p.x - x, 0.05, p.z - z), math.Vec3.new(p.x + x, 0.05, p.z + z), 3.0, color) }
+        }
+        let .Some((x, y)) = f.project(at.add(math.Vec3.new(0.0, 2.3, 0.0))) else { continue }
+        let trail = if r.mood.trail.len() > 0 { "${r.mood.trail} > $now" } else { now.clone() }
+        let wide = std.num.max<f32>(render.text_width(trail, 13.0), 90.0) + 20.0
+        let more = r.worth.len() == 3
+        let high: f32 = if more { 62.0 } else { 46.0 }
+        f.rect(x - wide * 0.5, y - high, wide, high, render.rgba(0x05090c, 0.8))
+        f.text(ROBOTS[r.kind], x - wide * 0.5 + 10.0, y - high + 5.0, 13.0, color)
+        f.text(trail, x - wide * 0.5 + 10.0, y - high + 21.0, 13.0, render.rgb(0xffffff))
+        if more { f.text("chase ${percent(r.worth[0])}  cut off ${percent(r.worth[1])}  wait ${percent(r.worth[2])}", x - wide * 0.5 + 10.0, y - high + 37.0, 12.0, render.rgb(0xc9dbe6)) }
+        // How sure it is.
+        f.rect(x - wide * 0.5, y - 4.0, wide * r.sure, 4.0, color)
+    }
+}
+
+fn percent(v: f32) -> str { "${(v * 100.0 + 0.5).to_u64()}%" }
+
+// ---- For the editor ----
+
+/// Starts a level that is not from the file.
+pub fn Game.try_level(mut g: Game, text: str) {
+    g.texts[1] = text.clone()
+    g.restart()
+}
+
+/// Shows a world as it is.
+pub fn Game.look_at(mut g: Game, world: engine.World) { g.world = world.clone() }

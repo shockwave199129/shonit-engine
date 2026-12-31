@@ -1,5 +1,6 @@
 {
   "name": "Level 1",
+  "light": {"sun_height": 55, "sun_turn": 55, "sun_power": 3, "sky": "#86b4dd", "sky_power": 1, "exposure": 0.8, "fog": 0},
   "things": [
     {"kind": "start", "at": [0, 0, 6]},
     {"kind": "coin", "at": [0, 0.5, 1]},
@@ -20,6 +21,8 @@
     {"kind": "ball", "at": [-3, 0, 3]},
 
     {"kind": "flag", "at": [0, 0, -13]},
+    {"kind": "lamp", "at": [2.2, 0, -11]},
+    {"kind": "lamp", "at": [-2.2, 0, 4]},
     {"kind": "tree", "at": [-6, 0, 5]},
     {"kind": "tree", "at": [9, 0, 1]},
     {"kind": "tree", "at": [-4, 0, -14]},

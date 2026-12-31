@@ -106,6 +106,7 @@ cbuffer Material : register(b1, space3) {
 };
 
 cbuffer Lights : register(b2, space3) { Lamps lamps; };
+#include "lamps.hlsli"
 
 #ifdef RAYS
 #include "rays.hlsli"
@@ -123,7 +124,7 @@ float shadow_at(float3 world, float3 normal) {
     float lit = 0.0;
     for (int y = -2; y <= 2; y++)
         for (int x = -2; x <= 2; x++)
-            lit += shade.SampleCmpLevelZero(shade_how, uv + float2(x, y) * power.z, p.z - 0.0002);
+            lit += shade.SampleCmpLevelZero(shade_how, (uv + float2(x, y) * power.z) * SUN_PART, p.z - 0.0002);
     return lerp(1.0, lit / 25.0, inside);
 }
 
@@ -141,7 +142,7 @@ float shadow_guess(float3 world, float3 normal, float2 pixel) {
     float sum = 0.0, z = p.z - 0.0003;
     for (int k = 0; k < 4; k++) {
         float2 o = float2((k & 1) * 3 - 1.5, (k >> 1) * 3 - 1.5);
-        sum += shade.SampleCmpLevelZero(shade_how, uv + o * power.z, z + dot(o, rise));
+        sum += shade.SampleCmpLevelZero(shade_how, (uv + o * power.z) * SUN_PART, z + dot(o, rise));
     }
     // As wide as the soft edge of something about ten metres away.
     float turn = noise_at(pixel) * 6.2831853, wide = max(rays.y * 11.0 / max(power.w, 0.0001), 5.0);
@@ -149,7 +150,7 @@ float shadow_guess(float3 world, float3 normal, float2 pixel) {
         float s, c;
         sincos(turn + i * 2.3999632, s, c);
         float2 o = float2(c, s) * sqrt((i + 0.7) / 12.0) * wide;
-        sum += shade.SampleCmpLevelZero(shade_how, uv + o * power.z, z + dot(o, rise));
+        sum += shade.SampleCmpLevelZero(shade_how, (uv + o * power.z) * SUN_PART, z + dot(o, rise));
     }
     return sum / 16.0;
 }
@@ -161,7 +162,7 @@ static float light_known = 0.0, sun_here = 0.0;
 static float3 smooth_side;
 
 float3 estimate(float3 n, float3 air, float bounce) {
-    return lerp(sky_light(float3(0, -1, 0), air, bounce, 0.0), sky_light(float3(0, 0.6, 0), air, bounce, 0.0), n.y * 0.5 + 0.5);
+    return lerp(sky_light(float3(0, -1, 0), air, bounce, 0.0), sky_light(float3(0, 0.6, 0), air, bounce, 0.0), n.y * 0.5 + 0.5) * bounced.w;
 }
 float3 light_around(float3 n, float3 air, float bounce) {
     float3 e = estimate(n, air, bounce);
@@ -239,7 +240,7 @@ float3 real_light(float3 albedo, float metal, float rough, float3 n, float3 v, f
     float4 r = rough * c0 + c1;
     float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
     float2 ab = float2(-1.04, 1.04) * a004 + r.zw;
-    float3 mirrored = lerp(sky_light(reflect(-v, n), air, bounce, rough), around, rough);
+    float3 mirrored = lerp(sky_light(reflect(-v, n), air, bounce, rough) * bounced.w, around, rough);
 #ifdef RAYS
     // Dull surfaces blur what they mirror so much that a ray would tell nothing new.
     float sharp = 1.0 - smoothstep(0.15, 0.4, rough);
@@ -308,7 +309,7 @@ float3 living_light(float3 albedo, float metal, float rough, float skin, float h
     float3 around = light_around(calm, air, bounce);
     float4 r4 = rough * float4(-1, -0.0275, -0.572, 0.022) + float4(1, 0.0425, 1.04, -0.04);
     float2 ab = float2(-1.04, 1.04) * (min(r4.x * r4.x, exp2(-9.28 * nv)) * r4.x + r4.y) + r4.zw;
-    float3 mirrored = lerp(sky_light(reflect(-v, n), air, bounce, rough), around, rough) * (f0 * ab.x + ab.y) * (1.0 - 0.65 * hair) * (1.0 - 0.5 * cloth);
+    float3 mirrored = lerp(sky_light(reflect(-v, n), air, bounce, rough) * bounced.w, around, rough) * (f0 * ab.x + ab.y) * (1.0 - 0.65 * hair) * (1.0 - 0.5 * cloth);
     float3 rim = cloth * around * albedo * pow(1.0 - nv, 3.0) * 0.35;
     // In the shade, hair still shows the light of the sky along its strands and its edge.
     rim += hair * around * (albedo * 0.55 + 0.012 * pow(saturate(1.0 - abs(dot(strand, v))), 2.0) + 0.10 * pow(1.0 - nv, 3.0));
@@ -380,7 +381,9 @@ float4 fs_main(VOut i, bool front : SV_IsFrontFace) : SV_Target0 {
     float fog = sky.w > 0.0 ? saturate(away / sky.w) : 0.0;
     float3 color;
     if (kind.x < 0.5) {
-        color = c.rgb * (sun.w + (1.0 - sun.w) * saturate(dot(n, sun.xyz)) * lit);
+        bool photo = from.w > 0.5;
+        color = c.rgb * (sun.w * (photo ? min(bounced.w, 1.0) : 1.0) + (1.0 - sun.w) * saturate(dot(n, sun.xyz)) * lit * (photo ? saturate(power.x) : 1.0));
+        if (photo && lamps.count.x > 0.5) color = to_screen(to_linear(color) + to_linear(c.rgb) * lamp_light(i.world, n, 0.1));
         color = lerp(color, sky.rgb, fog * fog);
         return float4(from.w > 0.5 ? to_linear(color) : color, c.a);
     }
@@ -394,11 +397,12 @@ float4 fs_main(VOut i, bool front : SV_IsFrontFace) : SV_Target0 {
     else color = real_light(kind.y > 0.5 ? to_linear(c.rgb) : c.rgb, metal, rough, bump(n, i.world, i.uv), v, lit, start, i.clip.xy);
     float3 own = kind.y > 0.5 ? to_linear(c.rgb) : c.rgb;
     if (leaf) color += own * float3(1.0, 0.85, 0.45) * (saturate(dot(-n, sun.xyz) * 0.7 + 0.3) * lit * power.x * 0.55) * sun_color(sun.y);
-    color += own * (1.0 - metal * 0.7) * lamp_light(lamps, i.world, n, leaf || skin > 0.5 ? 0.4 : 0.1);
+    if (kind.w > 0.5) color += own * (1.0 - metal * 0.7) * lamp_light(i.world, n, leaf || skin > 0.5 ? 0.4 : 0.1);
+    else color += lamp_shine(i.world, n, bump(n, i.world, i.uv), v, own, metal, rough, 0.1);
     // Far things take the colour of the air near the horizon.
     float3 air = -v;
     air.y = max(air.y, 0.03);
     color = lerp(color, evening(sky_light(air, to_linear(sky.rgb), power.x * saturate(sun.y), 0.0), air, sun.xyz), fog * fog);
-    color += lamp_haze(lamps, from.xyz, -v, away) * c.a;
+    color += lamp_haze_here(from.xyz, -v, away, i.clip.xy) * c.a;
     return float4(from.w > 0.5 ? color : to_screen(saturate(color)), c.a);
 }

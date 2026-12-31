@@ -1,0 +1,12 @@
+/// The program that players start.
+Package {
+    name: "ai_lab"
+    entry: "ai_lab.main"
+    deps: [
+        Dep { name: "ai_lab.game", allow_ffi: true }
+        Dep { name: "engine" }
+        Dep { name: "math", source: .Blood }
+        Dep { name: "physics", allow_ffi: true }
+        Dep { name: "render", allow_ffi: true }
+    ]
+}

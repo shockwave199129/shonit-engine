@@ -23,10 +23,16 @@
 // Holds light brighter than a screen can show, until film.hlsl.
 #define LIGHT_FORMAT SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
 #define SHADOW_SIZE 4096
+// Below the sun's part of the shadow picture, what lamps see: squares, eight in a row. As in lamps.hlsli.
+#define SQUARE 512
+#define SQUARES 32
+#define SHADOW_HEIGHT (SHADOW_SIZE + SQUARES / 8 * SQUARE)
+#define LAMP_NEAR 0.12f
 // Directions and distances have to be exact.
 #define GUIDE_FORMAT SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT
-// How many there are, then 8 numbers for each of 16 lamps.
-#define LAMP_FLOATS (4 + 16 * 8)
+// How many there are, then 12 numbers for each of 16 lamps.
+#define LAMPS 16
+#define LAMP_FLOATS (4 + LAMPS * 12)
 // How often the light that bounces is smoothed.
 #define BLURS 3
 #define SETTING_FLOATS (48 + LAMP_FLOATS)
@@ -61,7 +67,7 @@ static struct {
     bool remembers;
     // Fills in only the depth, before rays are traced, so that no hidden pixel costs any.
     SDL_GPUGraphicsPipeline *first[2][2];
-    SDL_GPUGraphicsPipeline *shadow[2], *sky, *film, *flat;
+    SDL_GPUGraphicsPipeline *shadow[2], *lamp_shadow[2], *sky, *film, *flat;
     // For 3D, for text and photos in 2D, for pixel art, and for shadows.
     SDL_GPUSampler *repeating, *smoothly, *blocky, *compare;
     SDL_GPUTexture *font, *white, *level;
@@ -96,6 +102,9 @@ typedef struct { const Mesh *mesh; Material *material; uint32_t first, count; in
 static struct {
     float *copies, *bones;
     Draw *draws;
+    // A ball around each copy, for what lamps can reach.
+    float *balls;
+    size_t ball_room;
     size_t copy_room, copy_count, bone_room, bone_count, draw_room, draw_count;
 } F;
 
@@ -132,7 +141,7 @@ typedef struct {
     SDL_GPUVertexInputState corners;
     SDL_GPUTextureFormat color;  // INVALID when only depth is drawn
     SDL_GPUSampleCount samples;
-    bool depth, blended, two_sided, bias, again, two;  // `again`: its depth may be there already; `two`: into two pictures
+    bool depth, blended, two_sided, bias, deep, again, two;  // `again`: its depth may be there already; `two`: into two pictures; `deep`: also what is nearer than the camera can see
 } Want;
 
 static SDL_GPUGraphicsPipeline *make_pipeline(Want want) {
@@ -157,7 +166,7 @@ static SDL_GPUGraphicsPipeline *make_pipeline(Want want) {
         .rasterizer_state = {
             .cull_mode = want.two_sided ? SDL_GPU_CULLMODE_NONE : SDL_GPU_CULLMODE_BACK,
             .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
-            .enable_depth_clip = !want.bias,
+            .enable_depth_clip = !want.deep,
             // Pushes shadows a little away from the sun, so that lit surfaces do not speckle.
             .enable_depth_bias = want.bias, .depth_bias_constant_factor = 1.0f, .depth_bias_slope_factor = 2.0f,
         },
@@ -256,8 +265,9 @@ static bool make_pipelines(void) {
     bool ok = make_lit(R.lit, lit_vs, lit_fs, false) && make_lit(R.traced, lit_vs, rays_fs, true);
     for (uint32_t bends = 0; bends < 2; bends++) {
         SDL_GPUVertexInputState corners = { buffers, 2 + bends, few, 5 + bends * 2 };
-        R.shadow[bends] = make_pipeline((Want){ .vs = shadow_vs[bends], .fs = shadow_fs, .corners = corners, .depth = true, .two_sided = true, .bias = true });
-        ok = ok && R.shadow[bends];
+        R.shadow[bends] = make_pipeline((Want){ .vs = shadow_vs[bends], .fs = shadow_fs, .corners = corners, .depth = true, .two_sided = true, .bias = true, .deep = true });
+        R.lamp_shadow[bends] = make_pipeline((Want){ .vs = shadow_vs[bends], .fs = shadow_fs, .corners = corners, .depth = true, .two_sided = true, .bias = true });
+        ok = ok && R.shadow[bends] && R.lamp_shadow[bends];
         for (int sides = 0; sides < 2; sides++) {
             R.first[bends][sides] = make_pipeline((Want){ .vs = shadow_vs[bends], .fs = shadow_fs, .corners = corners, .samples = R.samples, .depth = true, .two_sided = sides });
             ok = ok && R.first[bends][sides];
@@ -372,7 +382,7 @@ void render_close(void) {
         }
         for (int i = 0; i < 4; i++) SDL_ReleaseGPUGraphicsPipeline(R.gpu, R.first[i >> 1][i & 1]);
         for (int i = 0; i < 4; i++) SDL_ReleaseGPUGraphicsPipeline(R.gpu, R.guide[i >> 1][i & 1]);
-        SDL_GPUGraphicsPipeline *others[] = { R.trace, R.blur, R.shadow[0], R.shadow[1], R.sky, R.film, R.flat };
+        SDL_GPUGraphicsPipeline *others[] = { R.trace, R.blur, R.shadow[0], R.shadow[1], R.lamp_shadow[0], R.lamp_shadow[1], R.sky, R.film, R.flat };
         for (size_t i = 0; i < SDL_arraysize(others); i++) SDL_ReleaseGPUGraphicsPipeline(R.gpu, others[i]);
         if (R.claimed) SDL_ReleaseWindowFromGPUDevice(R.gpu, R.window);
         SDL_DestroyGPUDevice(R.gpu);
@@ -380,6 +390,7 @@ void render_close(void) {
     if (R.window) SDL_DestroyWindow(R.window);
     SDL_Quit();
     SDL_free(F.copies);
+    SDL_free(F.balls);
     SDL_free(F.bones);
     SDL_free(F.draws);
     SDL_zero(F);
@@ -422,7 +433,7 @@ static bool make_pictures(void) {
     R.font = make_target(SDL_GPU_TEXTUREFORMAT_R8_UNORM, FONT_W, FONT_H, false, SDL_GPU_TEXTUREUSAGE_SAMPLER);
     R.white = one_pixel(255, 255, 255);
     R.level = one_pixel(128, 128, 255);
-    R.shade = make_target(DEPTH_FORMAT, SHADOW_SIZE, SHADOW_SIZE, false, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    R.shade = make_target(DEPTH_FORMAT, SHADOW_SIZE, SHADOW_HEIGHT, false, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
     return R.font && R.white && R.level && R.shade && gpu_upload(font_atlas, sizeof font_atlas, NULL, R.font, FONT_W, FONT_H, false);
 }
 
@@ -822,6 +833,119 @@ static void draw_all(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, Pass wh
     }
 }
 
+// What a lamp sees through one square: its middle, how far it reaches, three directions and how wide it sees.
+typedef struct { float at[3], reach, f[3], r[3], u[3], wide; } Sight;
+
+static float dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+// Measures a ball around each solid copy.
+static bool make_balls(void) {
+    float *bigger = grow(F.balls, &F.ball_room, 0, F.copy_count, 4 * sizeof(float));
+    if (!bigger) return F.copy_count == 0;
+    F.balls = bigger;
+    for (size_t i = 0; i < F.draw_count; i++) {
+        const Draw *d = &F.draws[i];
+        float lo[3], hi[3];
+        bool known = rays_box(d->mesh->tree, lo, hi);
+        for (uint32_t n = d->first; n < d->first + d->count; n++) {
+            const float *m = F.copies + (size_t)n * COPY_FLOATS;
+            float *ball = F.balls + (size_t)n * 4, half = 0, large = 0;
+            for (int k = 0; k < 3; k++) {
+                ball[k] = m[12 + k];
+                for (int c = 0; c < 3; c++) ball[k] += m[c * 4 + k] * (lo[c] + hi[c]) * 0.5f;
+                half += (hi[k] - lo[k]) * (hi[k] - lo[k]) * 0.25f;
+                large = SDL_max(large, dot3(m + k * 4, m + k * 4));
+            }
+            // Arms and legs of characters move out of the shape that they were made in.
+            ball[3] = known ? SDL_sqrtf(half * large) * (d->bones >= 0 ? 1.8f : 1.0f) : 1e9f;
+        }
+    }
+    return true;
+}
+
+static bool in_sight(const Sight *s, const float *ball) {
+    float d[3] = { ball[0] - s->at[0], ball[1] - s->at[1], ball[2] - s->at[2] }, r = ball[3];
+    float away = s->reach + r, ahead = dot3(d, s->f);
+    if (ahead < -r || dot3(d, d) > away * away) return false;
+    float edge = ahead * s->wide + r * SDL_sqrtf(1.0f + s->wide * s->wide);
+    return SDL_fabsf(dot3(d, s->r)) <= edge && SDL_fabsf(dot3(d, s->u)) <= edge;
+}
+
+// Draws the depth of everything solid that a lamp sees.
+static void draw_sight(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const Sight *s, uint32_t square) {
+    SDL_Rect area = { (int)(square % 8 * SQUARE), (int)(SHADOW_SIZE + square / 8 * SQUARE), SQUARE, SQUARE };
+    SDL_SetGPUViewport(pass, &(SDL_GPUViewport){ (float)area.x, (float)area.y, SQUARE, SQUARE, 0.0f, 1.0f });
+    SDL_SetGPUScissor(pass, &area);
+    float view[16], z = s->reach / (s->reach - LAMP_NEAR);
+    for (int k = 0; k < 3; k++) {
+        view[k * 4] = s->r[k] / s->wide;
+        view[k * 4 + 1] = s->u[k] / s->wide;
+        view[k * 4 + 2] = s->f[k] * z;
+        view[k * 4 + 3] = s->f[k];
+    }
+    view[12] = -dot3(s->at, s->r) / s->wide;
+    view[13] = -dot3(s->at, s->u) / s->wide;
+    view[14] = -(dot3(s->at, s->f) + LAMP_NEAR) * z;
+    view[15] = -dot3(s->at, s->f);
+    SDL_PushGPUVertexUniformData(cmd, 0, view, sizeof view);
+    int now = -1;
+    for (size_t i = 0; i < F.draw_count; i++) {
+        const Draw *d = &F.draws[i];
+        // What shines by itself, such as the lamp's own glass, throws no shadow.
+        if (d->clear || d->material->scenery || d->material->glow > 0) continue;
+        bool bends = d->bones >= 0, bound = false;
+        for (uint32_t n = 0; n < d->count;) {
+            uint32_t from = n;
+            while (n < d->count && in_sight(s, F.balls + (size_t)(d->first + n) * 4)) n++;
+            if (n == from) {
+                n++;
+                continue;
+            }
+            if (!bound) {
+                bound = true;
+                if (now != bends) {
+                    SDL_BindGPUGraphicsPipeline(pass, R.lamp_shadow[bends]);
+                    if (bends) SDL_BindGPUVertexStorageBuffers(pass, 0, &R.bones.buffer, 1);
+                }
+                now = bends;
+                if (bends) SDL_PushGPUVertexUniformData(cmd, 1, (float[4]){ (float)d->bones }, 16);
+                SDL_GPUBufferBinding buffers[] = { { .buffer = d->mesh->vertices }, { .buffer = R.copies.buffer }, { .buffer = d->mesh->bones } };
+                SDL_BindGPUVertexBuffers(pass, 0, buffers, bends ? 3 : 2);
+                SDL_BindGPUIndexBuffer(pass, &(SDL_GPUBufferBinding){ .buffer = d->mesh->indices }, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            }
+            SDL_DrawGPUIndexedPrimitives(pass, d->mesh->count, n - from, 0, 0, d->first + from);
+        }
+    }
+}
+
+// What every lamp with shadows sees. The directions are the same as in lamps.hlsli.
+static void draw_lamps(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const float *lamps) {
+    int count = SDL_clamp((int)lamps[0], 0, LAMPS);
+    bool ready = false;
+    for (int i = 0; i < count; i++) {
+        const float *l = lamps + 4 + i * 12;
+        bool spot = l[11] > -1.5f;
+        int first = (int)l[7] - 1, faces = spot ? 1 : 6;
+        if (first < 0 || first + faces > SQUARES || l[3] <= LAMP_NEAR * 2) continue;
+        if (!ready && !make_balls()) return;
+        ready = true;
+        for (int face = 0; face < faces; face++) {
+            Sight s = { .at = { l[0], l[1], l[2] }, .reach = l[3], .wide = 1.04f };
+            if (spot) {
+                SDL_memcpy(s.f, l + 8, sizeof s.f);
+                s.wide = SDL_sqrtf(SDL_max(1.0f - l[11] * l[11], 0.0f)) / SDL_max(l[11], 0.05f) * 1.04f;
+            } else s.f[face / 2] = face % 2 ? -1.0f : 1.0f;
+            float up[3] = { 0, 1, 0 };
+            if (SDL_fabsf(s.f[1]) > 0.99f) up[0] = 1, up[1] = 0;
+            for (int k = 0; k < 3; k++) s.r[k] = up[(k + 1) % 3] * s.f[(k + 2) % 3] - up[(k + 2) % 3] * s.f[(k + 1) % 3];
+            float len = SDL_sqrtf(dot3(s.r, s.r));
+            for (int k = 0; k < 3; k++) s.r[k] /= len;
+            for (int k = 0; k < 3; k++) s.u[k] = s.f[(k + 1) % 3] * s.r[(k + 2) % 3] - s.f[(k + 2) % 3] * s.r[(k + 1) % 3];
+            draw_sight(cmd, pass, &s, (uint32_t)(first + face));
+        }
+    }
+}
+
 // Lists everything solid for the rays.
 static bool add_to_rays(bool hard) {
     if (!rays_begin(hard)) return false;
@@ -935,8 +1059,8 @@ static void bounce_light(SDL_GPUCommandBuffer *cmd, const float *settings, const
 // scaled to the edge of the window; 44 rays to the sun for each pixel, or 0 for no ray tracing, how
 // large the sun looks, rays for each pixel of a mirror, and the size 3D is drawn at, from 0.25 to 1;
 // 48 how many lamps there are, 1 to let the card's ray tracing hardware do that work, with it
-// rays for each pixel for light that bounces or 0 for none, one unused, then 8 for each: its place, how far it reaches, its colour
-// times its strength in linear light, and one unused.
+// rays for each pixel for light that bounces or 0 for none, how strong the light of the sky is, then 12 for each, as in
+// common.hlsli.
 // `copies`: 20 numbers for each copy, which are the matrix that places it and its tint.
 // `batches`: 5 numbers each, which are a mesh, a texture, the first copy, how many copies, and 1 when
 // they are see-through.
@@ -1023,8 +1147,11 @@ int32_t render_frame(const float *settings, size_t settings_len, const float *co
     if (shadows) {
         light[31] = aim_sun(eye, ahead, sun, film[3] > 0.0f ? film[3] : 45.0f, light);
         SDL_PushGPUVertexUniformData(cmd, 0, light, 16 * sizeof(float));
+        SDL_SetGPUViewport(pass, &(SDL_GPUViewport){ 0, 0, SHADOW_SIZE, SHADOW_SIZE, 0.0f, 1.0f });
+        SDL_SetGPUScissor(pass, &(SDL_Rect){ 0, 0, SHADOW_SIZE, SHADOW_SIZE });
         draw_all(cmd, pass, SHADOW, !traced);
     }
+    draw_lamps(cmd, pass, settings + 48);
     SDL_EndGPURenderPass(pass);
 
     // The 3D scene.
@@ -1041,6 +1168,7 @@ int32_t render_frame(const float *settings, size_t settings_len, const float *co
     light[35] = settings[46];
     light[37] = 1.0f / (float)R.in_w;
     light[38] = 1.0f / (float)R.in_h;
+    light[39] = settings[51];
     // Only for light as in a photograph.
     if (hard && settings[50] > 0.5f && film[0] > 0.5f && make_bounces()) {
         bounce_light(cmd, settings, light);

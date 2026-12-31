@@ -1,0 +1,165 @@
+/// Behaviour trees, looking ahead, and walking.
+namespace engine.tests
+
+priv fn mind(text: str) -> engine.Mind fails { engine.BadMind } { engine.Mind.parse(text)? }
+
+/// Thinks once with these things known. Picks the first of a "best".
+priv fn think(m: engine.Mind, mut o: engine.Mood, known: str) -> str { m.think(mut o, 0.1, { q => known.contains(q) }, { _w => 0 }) ?? "" }
+
+priv const GUARD: str = "{\"first\": [{\"name\": \"fight\", \"all\": [{\"when\": \"sees\"}, {\"do\": \"chase\"}, {\"do\": \"hit\"}]}, {\"name\": \"look\", \"all\": [{\"when\": \"heard\"}, {\"do\": \"go there\"}, {\"wait\": 0.25}]}, {\"do\": \"patrol\"}]}"
+
+test "a mind goes on with what it does, and something more important interrupts it" {
+    let m = mind(GUARD)?
+    let o = engine.Mood.new()
+    assert think(m, mut o, "") == "patrol" && o.fresh
+    assert think(m, mut o, "") == "patrol" && !o.fresh
+    assert think(m, mut o, "heard") == "go there" && o.fresh && o.trail == "look"
+    assert think(m, mut o, "sees heard") == "chase" && o.trail == "fight"
+    // One after another, and only when the one before is done.
+    assert think(m, mut o, "sees") == "chase" && !o.fresh
+    o.done()
+    assert think(m, mut o, "sees") == "hit" && o.fresh
+    assert think(m, mut o, "sees") == "hit" && !o.fresh
+    // The condition has to stay true. Then it begins at the beginning.
+    assert think(m, mut o, "") == "patrol"
+    assert think(m, mut o, "sees") == "chase"
+}
+
+test "an action that fails lets the next idea have its turn, and waiting takes its time" {
+    let m = mind(GUARD)?
+    let o = engine.Mood.new()
+    assert think(m, mut o, "sees heard") == "chase"
+    o.failed()
+    assert think(m, mut o, "sees heard") == "go there"
+    o.done()
+    // A quarter of a second of nothing, looked at every tenth.
+    let _ = think(m, mut o, "heard")
+    let two = engine.Mood.new()
+    assert think(m, mut two, "heard") == "go there"
+    two.done()
+    assert think(m, mut two, "heard") == "" && two.trail == "look"
+    assert think(m, mut two, "heard") == ""
+    let _ = think(m, mut two, "heard")
+    assert think(m, mut two, "heard") == "go there" && two.fresh
+}
+
+test "two characters with one mind do not mix up their thoughts" {
+    let m = mind(GUARD)?
+    let (a, b) = (engine.Mood.new(), engine.Mood.new())
+    assert think(m, mut a, "sees") == "chase" && think(m, mut b, "") == "patrol"
+    a.done()
+    assert think(m, mut b, "sees") == "chase" && think(m, mut a, "sees") == "hit"
+}
+
+test "the best of several is chosen, kept, and thought over now and then" {
+    let m = mind("{\"best\": [\"left\", \"right\"], \"every\": 0.35}")?
+    let o = engine.Mood.new()
+    let asked: [u64; 6] = [1, 0, 0, 0, 0, 0]
+    let seen = ""
+    for n in 0..6u64 { seen.push(m.think(mut o, 0.1, { _q => false }, { _w => asked[n] }) ?? "") }
+    assert seen.starts_with("rightrightright") && seen.ends_with("left")
+}
+
+test "mistakes in a mind are explained" {
+    for (bad, word) in [("{\"do\": \"a\", \"when\": \"b\"}", "exactly one"), ("{\"name\": \"empty\"}", "empty"), ("{\"first\": [", "Line 1")] {
+        let why = { let _ = engine.Mind.parse(bad)?; "" } catch { engine.BadMind { why } => move why }
+        assert why.contains(word)
+    }
+    let m = mind(GUARD)?
+    let why = { m.check(["chase", "hit", "patrol"], ["sees", "heard"])?; "" } catch { engine.BadMind { why } => move why }
+    assert why.contains("go there")
+    let why = { m.check(["chase", "hit", "patrol", "go there"], ["sees"])?; "" } catch { engine.BadMind { why } => move why }
+    assert why.contains("heard")
+}
+
+/// A walk of six steps from 0. Going left pays 0.4 at once at -1; going right pays nothing until 4, and then 1.
+priv struct Walk { at: i64, paid: f32 }
+
+priv fn best_way(tries: u64, depth: u64, seed: u64) -> u64 {
+    let luck = engine.Rng.new(seed)
+    engine.foresee(Walk { at: 0, paid: 0.0 }, engine.Foresight { tries, depth }, mut luck, 2, { mut w, c, mut _r =>
+        w.at += if c == 0 { -1 } else { 1 }
+        if w.at == -1 { w.paid = 0.4 }
+        if w.at == 4 { w.paid = 1.0 }
+        w.at == -1 || w.at == 4
+    }, { w => w.paid }).best
+}
+
+test "looking ahead finds what pays only later, and too little thought does not" {
+    for seed in 1..6u64 {
+        assert best_way(400, 8, seed) == 1
+        // Two steps ahead there is nothing on the right.
+        assert best_way(400, 2, seed) == 0
+    }
+}
+
+/// Blocks as given, in a level without anything else.
+priv fn walls(all: [(f32, f32, f32, f32)]) -> engine.World {
+    let w = engine.World.new()
+    for (x, z, wide, deep) in all {
+        let _ = w.spawn(engine.Entity { kind: "wall", pos: math.Vec3.new(x, 0.0, z), size: math.Vec3.new(wide, 2.0, deep), body: .Some(engine.Collider { how: .Solid, size: math.Vec3.ONE, at: math.Vec3.ZERO }) })
+    }
+    move w
+}
+
+/// Walks for some seconds and says where it ended.
+priv fn walk(p: engine.Paths, mut k: engine.Walker, from: math.Vec3, goal: math.Vec3, seconds: f32) -> math.Vec3 {
+    let at = from
+    for _ in 0..(seconds * 60.0).to_u64() {
+        let v = k.steer(p, at, goal, [], engine.STEP)
+        at = at.add(v.scale(engine.STEP))
+        assert p.free(at)
+    }
+    at
+}
+
+test "a walker goes round a wall, slows down and arrives, away from the middle of the world too" {
+    let w = walls([(100.0, 50.0, 8.0, 0.5)])
+    let p = engine.Paths.for_walker(w, engine.Walks { middle: math.Vec3.new(100.0, 0.0, 50.0), reach: 10.0 })
+    let goal = math.Vec3.new(100.0, 0.0, 54.0)
+    p.lead_to(goal)
+    let from = math.Vec3.new(100.0, 0.0, 46.0)
+    let k = engine.Walker.new(3.0)
+    let to = walk(p, mut k, from, goal, 6.0)
+    assert k.there && to.sub(goal).length() < 0.7
+    let m = p.metres(from) ?? 0.0
+    assert m > 10.0 && m < 14.0
+}
+
+test "no way is told from a long way, and a small one fits where a large one does not" {
+    // A closed room, and one with a gap of a metre.
+    let w = walls([(0.0, -3.0, 6.5, 0.5), (0.0, 3.0, 6.5, 0.5), (-3.0, 0.0, 0.5, 6.0), (3.0, -1.75, 0.5, 2.5), (3.0, 1.75, 0.5, 2.5)])
+    let out = math.Vec3.new(7.0, 0.0, 0.0)
+    let small = engine.Paths.for_walker(w, engine.Walks { reach: 10.0, cell: 0.25, wide: 0.4 })
+    let large = engine.Paths.for_walker(w, engine.Walks { reach: 10.0, cell: 0.25, wide: 1.4 })
+    small.lead_to(out)
+    large.lead_to(out)
+    assert small.metres(math.Vec3.ZERO) is .Some(_) && large.metres(math.Vec3.ZERO) is .None
+    let k = engine.Walker.new(3.0)
+    let _ = k.steer(large, math.Vec3.ZERO, out, [], engine.STEP)
+    assert k.lost && !k.there
+    // Under a drone that flies high enough, walls do not count.
+    let drone = engine.Paths.for_walker(w, engine.Walks { reach: 10.0, wide: 1.4, low: 2.5, high: 3.5 })
+    assert drone.free(math.Vec3.new(3.0, 0.0, 1.75)) && !small.free(math.Vec3.new(3.0, 0.0, 1.75))
+}
+
+test "walkers keep apart, and someone who is held tries another way" {
+    let p = engine.Paths.for_walker(walls([]), engine.Walks { reach: 10.0 })
+    let goal = math.Vec3.new(8.0, 0.0, 0.0)
+    p.lead_to(goal)
+    let k = engine.Walker.new(3.0)
+    let v = math.Vec3.ZERO
+    for _ in 0..30 { v = k.steer(p, math.Vec3.ZERO, goal, [math.Vec3.new(0.0, 0.0, 0.5)], engine.STEP) }
+    assert v.z < -0.5
+    // It never moves, whatever it wants.
+    let j = engine.Walker.new(3.0)
+    let aside = false
+    for _ in 0..60 { if j.steer(p, math.Vec3.ZERO, goal, [], engine.STEP).z.abs() > 1.0 { aside = true } }
+    assert aside
+}
+
+test "eyes see ahead, not behind and not too far" {
+    let (o, x) = (math.Vec3.ZERO, math.Vec3.new(1.0, 0.0, 0.0))
+    assert engine.in_view(o, x, math.Vec3.new(5.0, 0.0, 1.0), 10.0, 60.0)
+    assert !engine.in_view(o, x, math.Vec3.new(-5.0, 0.0, 0.0), 10.0, 60.0) && !engine.in_view(o, x, math.Vec3.new(12.0, 0.0, 0.0), 10.0, 60.0) && !engine.in_view(o, x, math.Vec3.new(3.0, 0.0, 3.0), 10.0, 60.0)
+}

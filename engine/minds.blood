@@ -1,0 +1,231 @@
+/// Behaviour trees: what a character does next, by rules that are kept in a file.
+///
+/// A `Mind` is the tree, and all characters of a kind share it. Each has a `Mood` of its own, which remembers where in
+/// the tree it is. `think` says which action to do now; the game does it, and says `done` or `failed` when it is over.
+/// So the engine knows nothing of the game, and the game keeps its own knowledge of who saw what.
+namespace engine
+
+/// One part of a mind's file. Only one of these is filled in, besides `name`:
+@derive(std.Json)
+pub struct Thought {
+    /// The first of these that works out. Earlier ones interrupt later ones as soon as they can.
+    pub first: Vec<Thought> = []
+    /// All of these, one after another. Conditions among them have to stay true until the end.
+    pub all: Vec<Thought> = []
+    /// Whichever of these actions the game thinks is best, for instance with `foresee`.
+    pub best: Vec<str> = []
+    /// How often to think about `best` again, in seconds, or 0 for only once.
+    pub every: f32 = 0.0
+    /// Something the game knows to be true, and something it knows not to be.
+    pub when: str = ""
+    pub not: str = ""
+    /// Something to do.
+    pub do: str = ""
+    /// Some seconds of doing nothing.
+    pub wait: f32 = 0.0
+    /// For people who read what a character is thinking.
+    pub name: str = ""
+}
+
+/// What is wrong with a mind's file.
+pub struct BadMind { pub why: str }
+
+@derive(Copy, Eq)
+priv enum Sort { First, All, Best, When, Not, Do, Wait }
+
+priv struct Knot { sort: Sort, kids: Vec<u64>, words: Vec<str>, seconds: f32, name: str }
+
+pub struct Mind { priv knots: Vec<Knot> }
+
+/// Where one character is in its mind.
+pub struct Mood {
+    /// For each part: how far along it is, and the seconds left.
+    priv at: Vec<u64> = []
+    priv left: Vec<f32> = []
+    priv doing: Option<u64> = Option.None
+    priv word: str = ""
+    priv answer: Option<bool> = Option.None
+    priv wants: Option<(u64, str)> = Option.None
+    /// The action has just begun, or begun again.
+    pub fresh: bool = false
+    /// The names of the parts that led to the action, for showing.
+    pub trail: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum Went { Done, Failed, Going }
+
+priv const NOWHERE: u64 = 1_000_000
+
+/// Reads a mind from the text of its file.
+pub fn Mind.parse(text: str) -> Mind fails { BadMind } {
+    let t = std.json.decode<Thought>(text) catch { std.json.Bad { at, expected, field, .. } => {
+        let line: u64 = 1
+        let bytes = std.bytes.of_str(text)
+        for n in 0..std.num.min<u64>(at, bytes.len()) { if bytes[n] == 10 { line += 1 } }
+        let place = match field { .Some(f) => " in \"$f\"", .None => "" }
+        fail BadMind { why: "Line $line$place: something is missing or misplaced here. It wanted $expected." }
+    } }
+    let m = Mind { knots: [] }
+    let _ = m.add(t)?
+    move m
+}
+
+/// Adds a part and everything in it. Returns its number.
+fn Mind.add(mut m: Mind, t: Thought) -> u64 fails { BadMind } {
+    let kinds: Vec<(bool, Sort)> = [(t.first.len() > 0, .First), (t.all.len() > 0, .All), (t.best.len() > 0, .Best), (t.when.len() > 0, .When), (t.not.len() > 0, .Not), (t.do.len() > 0, .Do), (t.wait > 0.0, .Wait)]
+    let (sort, count): (Sort, u64) = (.Wait, 0)
+    for (has, k) in kinds { if has {
+        sort = k
+        count += 1
+    } }
+    if count != 1 {
+        let who = if t.name.len() > 0 { "The part \"${t.name}\"" } else { "A part" }
+        fail BadMind { why: "$who has to be exactly one of \"first\", \"all\", \"best\", \"when\", \"not\", \"do\" and \"wait\"." }
+    }
+    let n = m.knots.len()
+    let words: Vec<str> = match sort { .Best => t.best.clone(), .When => [t.when.clone()], .Not => [t.not.clone()], .Do => [t.do.clone()], _ => [] }
+    let seconds = match sort { .Best => t.every, _ => t.wait }
+    m.knots.push(Knot { sort, kids: [], words: move words, seconds, name: t.name.clone() })
+    let inner = match sort { .First => t.first.clone(), .All => t.all.clone(), _ => [] }
+    let kids: Vec<u64> = []
+    for x in inner { kids.push(m.add(x)?) }
+    m.knots[n].kids = move kids
+    n
+}
+
+/// Every action in it, so that a game can check that it knows them all.
+pub fn Mind.actions(m: Mind) -> Vec<str> { m.words_of(true) }
+
+/// Everything that it asks the game about.
+pub fn Mind.questions(m: Mind) -> Vec<str> { m.words_of(false) }
+
+fn Mind.words_of(m: Mind, actions: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in m.knots {
+        let right = match k.sort { .Do | .Best => actions, .When | .Not => !actions, _ => false }
+        if right { for w in k.words { if !out.contains(w) { out.push(w.clone()) } } }
+    }
+    move out
+}
+
+/// Fails when a mind has an action or a question that the game does not know.
+pub fn Mind.check(m: Mind, actions: [str], questions: [str]) fails { BadMind } {
+    for w in m.actions() {
+        let known = false
+        for a in actions { if a == w { known = true } }
+        if !known { fail BadMind { why: "This game cannot \"$w\". It can: ${std.text.join(actions.to_vec(), ", ")}." } }
+    }
+    for w in m.questions() {
+        let known = false
+        for q in questions { if q == w { known = true } }
+        if !known { fail BadMind { why: "This game does not know whether \"$w\". It knows: ${std.text.join(questions.to_vec(), ", ")}." } }
+    }
+}
+
+pub fn Mood.new() -> Mood { Mood {} }
+
+/// What the character is doing now, or nothing.
+pub fn Mood.now(m: Mood) -> str { m.word.clone() }
+
+/// The action is over, and it worked.
+pub fn Mood.done(mut m: Mood) { if m.doing is .Some(_) { m.answer = .Some(true) } }
+
+/// The action is over, or cannot be done.
+pub fn Mood.failed(mut m: Mood) { if m.doing is .Some(_) { m.answer = .Some(false) } }
+
+/// Thinks, `dt` seconds after the last time. Ten times a second is plenty. `knows` answers the questions in the mind,
+/// and `pick` chooses among the actions of a "best". Returns the action to do until the next time.
+pub fn Mind.think(m: Mind, mut mood: Mood, dt: f32, knows: |str| -> bool, pick: |[str]| -> u64) -> Option<str> {
+    if mood.at.len() != m.knots.len() {
+        mood = Mood { at: Vec.filled<u64>(m.knots.len(), NOWHERE), left: Vec.filled<f32>(m.knots.len(), -1.0f32) }
+    }
+    mood.wants = .None
+    mood.trail = ""
+    let _ = m.go(0, mut mood, dt, knows, pick)
+    if mood.wants.clone() is .Some((n, word)) {
+        mood.fresh = mood.doing != .Some(n) || mood.word != word || mood.answer is .Some(_)
+        mood.doing = .Some(n)
+        mood.word = move word
+    } else {
+        mood.fresh = false
+        mood.doing = .None
+        mood.word = ""
+    }
+    mood.answer = .None
+    if mood.doing is .None { .None } else { .Some(mood.word.clone()) }
+}
+
+/// Forgets how far a part and all in it had come.
+fn Mind.leave(m: Mind, n: u64, mut mood: Mood) {
+    mood.at[n] = NOWHERE
+    mood.left[n] = -1.0
+    for k in m.knots[n].kids { m.leave(k, mut mood) }
+}
+
+fn Mind.go(m: Mind, n: u64, mut mood: Mood, dt: f32, knows: |str| -> bool, pick: |[str]| -> u64) -> Went {
+    let k = m.knots[n]
+    let went: Went = match k.sort {
+        .When => if knows(k.words[0]) { .Done } else { .Failed }
+        .Not => if knows(k.words[0]) { .Failed } else { .Done }
+        .Wait => {
+            if mood.left[n] < 0.0 { mood.left[n] = k.seconds }
+            mood.left[n] -= dt
+            if mood.left[n] <= 0.0 {
+                mood.left[n] = -1.0
+                .Done
+            } else { .Going }
+        }
+        .Do | .Best => {
+            let said: Option<bool> = if mood.doing == .Some(n) { mood.answer } else { .None }
+            if said is .Some(ok) {
+                // Said once, it does not count for the next time.
+                mood.doing = .None
+                mood.at[n] = NOWHERE
+                mood.left[n] = -1.0
+                if ok { .Done } else { .Failed }
+            } else {
+                if k.sort is .Best {
+                    mood.left[n] -= dt
+                    if mood.at[n] >= k.words.len() || (k.seconds > 0.0 && mood.left[n] <= 0.0) {
+                        mood.at[n] = std.num.min<u64>(pick(k.words.view_of()), k.words.len() - 1)
+                        mood.left[n] = k.seconds
+                    }
+                }
+                mood.wants = .Some((n, k.words[if k.sort is .Best { mood.at[n] } else { 0 }].clone()))
+                .Going
+            }
+        }
+        .All => {
+            let out: Went = .Done
+            let from = if mood.at[n] == NOWHERE { 0 } else { mood.at[n] }
+            for i in 0..k.kids.len() {
+                let asks = match m.knots[k.kids[i]].sort { .When | .Not => true, _ => false }
+                if i < from && !asks { continue }
+                out = m.go(k.kids[i], mut mood, dt, knows, pick)
+                if out != .Done {
+                    if out == .Going { mood.at[n] = i }
+                    break
+                }
+            }
+            if out != .Going { m.leave(n, mut mood) }
+            out
+        }
+        .First => {
+            let out: Went = .Failed
+            let was = mood.at[n]
+            for i in 0..k.kids.len() {
+                out = m.go(k.kids[i], mut mood, dt, knows, pick)
+                if out == .Failed { continue }
+                // Something more important came up, so the other begins anew next time.
+                if was != NOWHERE && was != i { m.leave(k.kids[was], mut mood) }
+                mood.at[n] = i
+                break
+            }
+            if out != .Going { m.leave(n, mut mood) }
+            out
+        }
+    }
+    if went == .Going && k.name.len() > 0 { mood.trail = if mood.trail.len() > 0 { "${k.name} > ${mood.trail}" } else { k.name.clone() } }
+    went
+}

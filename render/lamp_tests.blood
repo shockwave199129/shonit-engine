@@ -1,0 +1,77 @@
+/// Lamps, their shadows and the light of a level, checked in the pixels.
+namespace render.tests
+
+/// A dark floor of 11.5 by 11.5 metres seen from above. A wall runs across it at x = 1, and lamps are added by `change`.
+priv fn night(change: |mut render.Scene| -> ()) -> render.Image needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let floor = a.mesh(render.MeshData.floor(20.0, 1.0))
+    let box = a.mesh(render.MeshData.box(1.0, 1.0, 1.0))
+    let white = a.image(plain(0xffffff))
+    a.finish(white, 0.0, 0.9)
+    render.open("test", 120, 120, true, a)?
+    defer render.Host.close()
+    let s = render.Scene.new()
+    s.eye = math.Vec3.new(0.0, 10.0, 0.01)
+    s.real = true
+    s.sun = math.Vec3.new(0.0, 1.0, 0.0)
+    s.sun_power = 0.0
+    s.sky_power = 0.0
+    s.draw(floor, white, math.Mat4.IDENTITY, 0xffffff)
+    s.draw(box, white, math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.2, 3.0, 12.0), math.Quat.IDENTITY, math.Vec3.new(1.0, 1.5, 0.0)), 0xffffff)
+    change(mut s)
+    render.show(s)?
+    render.read()?
+}
+
+priv fn lamp(x: f32) -> render.Lamp { render.Lamp { at: math.Vec3.new(x, 1.5, 0.0), color: 0xffffff, strength: 6.0, reach: 12.0 } }
+
+/// Metres to the right of the middle become a part of the picture's width.
+priv fn seen(i: render.Image, x: f32, z: f32) -> u8 { pixel(i, 0.5 + x / 11.547, 0.5 + z / 11.547).0 }
+
+test "a wall stops the light of a lamp, with a shadow picture and with rays" {
+    for rays in [false, true] {
+        let open = provide { render.Host } { night({ mut s =>
+            s.rays = rays
+            s.light(render.Lamp { shadows: false, ..lamp(-1.5) })
+        })? }
+        let shut = provide { render.Host } { night({ mut s =>
+            s.rays = rays
+            s.light(lamp(-1.5))
+        })? }
+        assert seen(open, 3.0, 0.0) > 60
+        assert seen(shut, 3.0, 0.0) < 6
+        // On its own side nothing changes, in any direction.
+        for (x, z) in [(-1.0f32, 0.5f32), (-4.0, 0.0), (-1.5, 3.5), (-1.5, -3.5), (0.3, 0.6), (-3.5, 3.0)] {
+            let (a, b) = (seen(open, x, z).to_i64(), seen(shut, x, z).to_i64())
+            assert a > 40 && (a - b).abs() <= 6
+        }
+    }
+}
+
+test "a spotlight lights only what is in its cone" {
+    let i = provide { render.Host } { night({ mut s => s.light(render.Lamp { at: math.Vec3.new(-2.5, 3.0, 0.0), color: 0xffffff, strength: 12.0, reach: 12.0, cone: 50.0 }) })? }
+    assert seen(i, -2.5, 0.0) > 90
+    assert seen(i, -5.0, 0.0) < 6 && seen(i, -2.5, 3.0) < 6
+}
+
+test "there is only room for so many shadows, and the others still shine" {
+    let i = provide { render.Host } { night({ mut s =>
+        for n in 0..9u64 { s.light(render.Lamp { strength: 1.0, ..lamp(-1.0 - n.to_f32() * 0.4) }) }
+    })? }
+    assert seen(i, -3.0, 1.0) > 60
+}
+
+test "a level brings its own light, and lamps go with their things" {
+    let text = "{\"light\": {\"sun_power\": 0, \"sky_power\": 0}, \"things\": [{\"kind\": \"lamp\", \"at\": [-2.5, 0, 0]}]}"
+    let kinds = "{\"things\": [{\"kind\": \"lamp\", \"lamp\": {\"color\": \"#ff0000\", \"strength\": 6, \"reach\": 9, \"at\": [0, 1.5, 0]}}]}"
+    let w = render.Library.new().build(text, kinds) catch { engine.BadLevel { why } => fail render.Failed { why } }
+    let i = provide { render.Host } { night({ mut s =>
+        // The game wanted daylight, and the level knows better.
+        s.sun_power = 3.0
+        s.sky_power = 1.0
+        s.draw_world(w)
+    })? }
+    let (r, g, _) = pixel(i, 0.28, 0.55)
+    assert r > 60 && g < 20
+    assert seen(i, 4.0, 0.0) < 6
+}

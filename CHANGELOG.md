@@ -2,6 +2,13 @@
 
 ## Next
 
+- Behaviour trees, kept in files that count while the game runs
+- Enemies can look ahead: `engine.foresee` plays a situation through many times and picks what ends best
+- Walkers start and stop softly, keep apart and get out of corners. Ways can be found for walkers of any size, anywhere in the world
+- **AI Lab**, a small game about three robots that see, hear and plan. V shows what they think
+- Lamps cast shadows, spotlights have beams, and lamps shine on metal
+- "World light" in the editor sets the sun, the sky and the camera of a level. "Bright view" helps with dark ones
+- Any thing in a level can be a lamp
 - Shonit Editor has "New game": type a name, choose 3D or 2D, and a small game that works opens, ready to be changed
 - Your own games are in the editor's list, and are built with their newest code when they are opened
 - The engine, its games and the editor run on Macs with Apple processors, drawn with Metal. Exporting on a Mac does not work yet

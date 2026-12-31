@@ -16,19 +16,39 @@ pub struct Paths {
 
 priv const NEVER: u32 = 1_000_000_000
 
+/// Who walks, and where. A small drone and a tall robot fit through different places.
+@derive(Copy)
+pub struct Walks {
+    /// The middle of the grid, and how far it goes from there to each side.
+    pub middle: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub reach: f32 = 25.0
+    /// Metres across each square. Smaller finds narrower ways and takes longer.
+    pub cell: f32 = 0.5
+    /// How wide the walkers are.
+    pub wide: f32 = 0.6
+    /// How high they can step up, and how tall they are, above `middle`.
+    pub low: f32 = 0.4
+    pub high: f32 = 1.6
+    /// Whether loose things, such as crates, are in the way where they lie now.
+    pub loose: bool = false
+}
+
 /// Makes the grid from everything solid that stands still and is too high to step on, up to `reach`
 /// metres from the middle. `wide` is how wide the walkers are.
-pub fn Paths.new(w: World, reach: f32, cell: f32, wide: f32) -> Paths {
-    let n = (reach * 2.0 / cell).to_i64()
-    let p = Paths { cell, x: 0.0 - reach, z: 0.0 - reach, cols: n, rows: n, shut: Vec.filled<bool>((n * n).to_u64(), false), far: Vec.filled<u32>((n * n).to_u64(), NEVER) }
+pub fn Paths.new(w: World, reach: f32, cell: f32, wide: f32) -> Paths { Paths.for_walker(w, Walks { reach, cell, wide }) }
+
+/// The same with everything said. When walls or crates have moved, make it again.
+pub fn Paths.for_walker(w: World, k: Walks) -> Paths {
+    let n = (k.reach * 2.0 / k.cell).to_i64()
+    let p = Paths { cell: k.cell, x: k.middle.x - k.reach, z: k.middle.z - k.reach, cols: n, rows: n, shut: Vec.filled<bool>((n * n).to_u64(), false), far: Vec.filled<u32>((n * n).to_u64(), NEVER) }
     for id in w.all() {
         let e = w.get(id)
         let .Some(c) = e.body else { continue }
-        if !(c.how == .Solid) || e.trip is .Some(_) { continue }
+        if !(c.how == .Solid || (k.loose && c.how == .Loose)) || e.trip is .Some(_) { continue }
         let .Some(b) = e.space() else { continue }
-        if b.hi.y < 0.4 || b.lo.y > 1.6 { continue }
-        let (c0, r0) = p.square(b.lo.x - wide * 0.5, b.lo.z - wide * 0.5)
-        let (c1, r1) = p.square(b.hi.x + wide * 0.5, b.hi.z + wide * 0.5)
+        if b.hi.y < k.middle.y + k.low || b.lo.y > k.middle.y + k.high { continue }
+        let (c0, r0) = p.square(b.lo.x - k.wide * 0.5, b.lo.z - k.wide * 0.5)
+        let (c1, r1) = p.square(b.hi.x + k.wide * 0.5, b.hi.z + k.wide * 0.5)
         for r in r0..r1 + 1 {
             for c in c0..c1 + 1 { if p.inside(c, r) { p.shut[(r * p.cols + c).to_u64()] = true } }
         }
@@ -109,4 +129,90 @@ pub fn Paths.way(p: Paths, from: math.Vec3) -> Option<math.Vec3> {
     let .Some((nc, nr)) = to else { return .None }
     let there = math.Vec3.new(p.x + (nc.to_f32() + 0.5) * p.cell, 0.0, p.z + (nr.to_f32() + 0.5) * p.cell)
     .Some(math.Vec3.new(there.x - from.x, 0.0, there.z - from.z).normalize_or_zero())
+}
+
+/// How many metres it is to walk to the goal, or `.None` when there is no way.
+pub fn Paths.metres(p: Paths, from: math.Vec3) -> Option<f32> {
+    let (c, r) = p.square(from.x, from.z)
+    let best = NEVER
+    // Beside a wall one may stand in a square that is shut.
+    for (dc, dr, cost) in AROUND { if p.open(c + dc, r + dr) { best = std.num.min<u32>(best, p.far[((r + dr) * p.cols + c + dc).to_u64()] + cost) } }
+    if p.open(c, r) { best = p.far[(r * p.cols + c).to_u64()] }
+    if best >= NEVER { .None } else { .Some(best.to_f32() * 0.1 * p.cell) }
+}
+
+/// The middle of every square where nobody can walk, up to `most` metres from a place, for showing.
+pub fn Paths.shut_near(p: Paths, at: math.Vec3, most: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let (c0, r0) = p.square(at.x - most, at.z - most)
+    let (c1, r1) = p.square(at.x + most, at.z + most)
+    for r in r0..r1 + 1 { for c in c0..c1 + 1 { if p.inside(c, r) && !p.open(c, r) { out.push(math.Vec3.new(p.x + (c.to_f32() + 0.5) * p.cell, at.y, p.z + (r.to_f32() + 0.5) * p.cell)) } } }
+    move out
+}
+
+/// Someone who walks along the ways: smoothly, round others, and out of corners where it got stuck.
+pub struct Walker {
+    /// Metres a second, and how much of that it gains in a second.
+    pub speed: f32 = 3.0
+    pub quick: f32 = 14.0
+    /// How near to the goal is near enough.
+    pub near: f32 = 0.6
+    /// Has arrived, or found that there is no way.
+    pub there: bool = false
+    pub lost: bool = false
+    priv going: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    priv was: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Seconds without getting anywhere, and seconds left of stepping aside.
+    priv held: f32 = 0.0
+    priv aside: f32 = 0.0
+    priv left: bool = false
+}
+
+pub fn Walker.new(speed: f32) -> Walker { Walker { speed } }
+
+/// The speed to walk with in this step of `dt` seconds. `p` has to lead to the same goal. `others` are to be kept away from.
+pub fn Walker.steer(mut k: Walker, p: Paths, at: math.Vec3, goal: math.Vec3, others: [math.Vec3], dt: f32) -> math.Vec3 {
+    let to = math.Vec3.new(goal.x - at.x, 0.0, goal.z - at.z)
+    let far = to.length()
+    k.there = far <= k.near
+    k.lost = false
+    let want = math.Vec3.ZERO
+    if !k.there {
+        // The last bit is straight, because the squares are coarse.
+        want = if far < p.cell * 1.6 { to.normalize_or_zero() } else { match p.way(at) { .Some(way) => way, .None => {
+            k.lost = p.metres(at) is .None
+            if k.lost { math.Vec3.ZERO } else { to.normalize_or_zero() }
+        } } }
+        // No faster than it can stop.
+        want = want.scale(k.speed * std.num.min<f32>((far - k.near * 0.5) / 0.6, 1.0))
+        let moved = math.Vec3.new(at.x - k.was.x, 0.0, at.z - k.was.z).length() / std.num.max<f32>(dt, 0.0001)
+        k.held = if want.length() > 0.5 && moved < want.length() * 0.2 { k.held + dt } else { 0.0 }
+        if k.held > 0.5 {
+            k.held = 0.0
+            k.aside = 0.45
+            k.left = !k.left
+        }
+        if k.aside > 0.0 {
+            k.aside -= dt
+            let side = if k.left { 1.0f32 } else { -1.0 }
+            want = math.Vec3.new(want.z * side - want.x * 0.4, 0.0, 0.0 - want.x * side - want.z * 0.4)
+        }
+        for o in others {
+            let d = math.Vec3.new(at.x - o.x, 0.0, at.z - o.z)
+            let gap = d.length()
+            if gap > 0.01 && gap < 1.4 { want = want.add(d.scale((1.4 - gap) / gap * k.speed * 0.8)) }
+        }
+    }
+    k.was = at
+    let change = want.sub(k.going)
+    let most = k.quick * dt
+    k.going = if change.length() <= most { want } else { k.going.add(change.normalize_or_zero().scale(most)) }
+    k.going
+}
+
+/// Whether something at `there` is in the view of eyes at `at` that look along `facing`, not counting walls.
+pub fn in_view(at: math.Vec3, facing: math.Vec3, there: math.Vec3, far: f32, wide_deg: f32) -> bool {
+    let d = there.sub(at)
+    let len = d.length()
+    len < 0.01 || (len <= far && d.dot(facing) >= len * std.f32.cos(wide_deg * 0.5 * 0.017453292))
 }

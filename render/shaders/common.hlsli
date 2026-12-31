@@ -6,7 +6,7 @@ float3 to_screen(float3 c) { return select(c <= 0.0031308, c * 12.92, 1.055 * po
 // The light that comes from a direction, in linear light: the sky above, and below it the ground, lit by
 // `sun`, its strength times its height. `blur` softens the line between them.
 float3 sky_light(float3 dir, float3 sky, float sun, float blur) {
-    float3 above = lerp(sky * 1.15 + 0.12, sky * 0.55, sqrt(saturate(dir.y)));
+    float3 above = lerp(sky * 1.15 + 0.12 * saturate((sky.r + sky.g + sky.b) * 4.0), sky * 0.55, sqrt(saturate(dir.y)));
     float3 below = dot(sky, float3(0.3, 0.6, 0.1)) * float3(0.34, 0.32, 0.30) + sun * float3(0.13, 0.12, 0.11);
     return lerp(below, above, smoothstep(-0.1 - blur, 0.05 + blur, dir.y));
 }
@@ -21,31 +21,23 @@ float3 evening(float3 c, float3 dir, float3 sun) {
     return lerp(c, lerp(float3(0.52, 0.33, 0.40), float3(1.15, 0.52, 0.20), side * side), low_sun(sun.y));
 }
 
-// Lamps, up to 16: two for each, which are its place and how far it reaches, then its colour times its strength.
+// Lamps, up to 16: three for each, which are its place and how far it reaches; its colour times its strength, and 1 more than
+// its first square in the shadow picture, or 0 for no shadows; which way a spotlight shines and the cosine of half its
+// angle, or -2 for a lamp that shines all round.
 #define LAMPS 16
-struct Lamps { float4 count; float4 at[LAMPS * 2]; };
+struct Lamps { float4 count; float4 at[LAMPS * 3]; };
 
-// How much light every lamp adds to a dull surface, in linear light.
-float3 lamp_light(Lamps lamps, float3 at, float3 n, float wrap) {
-    float3 sum = 0.0;
-    for (int i = 0; i < (int)lamps.count.x; i++) {
-        float4 p = lamps.at[i * 2];
-        float3 to = p.xyz - at;
-        float far2 = dot(to, to), k = saturate(1.0 - far2 * far2 / (p.w * p.w * p.w * p.w));
-        if (k > 0.0) sum += lamps.at[i * 2 + 1].rgb * (k * k / (far2 + 0.15) * saturate((dot(n, to) * rsqrt(far2 + 1e-5) + wrap) / (1.0 + wrap)));
-    }
-    return sum;
-}
-
-// The haze that lamps light up between the eye and `far` metres along `dir`.
+// The haze that lamps light up between the eye and `far` metres along `dir`, for the open sky. In front of things,
+// lamps.hlsli knows more.
 float3 lamp_haze(Lamps lamps, float3 eye, float3 dir, float far) {
     float3 sum = 0.0;
     for (int i = 0; i < (int)lamps.count.x; i++) {
-        float3 q = eye - lamps.at[i * 2].xyz;
+        if (lamps.at[i * 3 + 2].w > -1.5) continue;
+        float3 q = eye - lamps.at[i * 3].xyz;
         float b = dot(dir, q), c = sqrt(max(dot(q, q) - b * b, 0.0) + 0.004);
         // Only near the lamp, so that a far one does not fog the whole view.
-        float k = saturate(1.0 - c / (lamps.at[i * 2].w * 0.35));
-        if (k > 0.0) sum += lamps.at[i * 2 + 1].rgb * (k * k * (atan((far + b) / c) - atan(b / c)) / c);
+        float k = saturate(1.0 - c / (lamps.at[i * 3].w * 0.35));
+        if (k > 0.0) sum += lamps.at[i * 3 + 1].rgb * (k * k * (atan((far + b) / c) - atan(b / c)) / c);
     }
     return sum * 0.010;
 }
