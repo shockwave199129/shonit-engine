@@ -141,6 +141,23 @@ static void listen(void) {
     }
 }
 
+// Starts a program that goes on by itself, also after this one has ended.
+int32_t ship_launch(const uint8_t *path, size_t n) {
+    char full[MAX_PATH_SIZE];
+    const char *list[2] = { place(path, n, full, sizeof full) };
+    SDL_PropertiesID p = SDL_CreateProperties();
+    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, list);
+    SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
+    SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_NULL);
+    SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    if (root()[0]) SDL_SetStringProperty(p, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, root());
+    SDL_Process *process = SDL_CreateProcessWithProperties(p);
+    SDL_DestroyProperties(p);
+    if (process) SDL_DestroyProcess(process);
+    return process ? 1 : 0;
+}
+
 // -1 while it runs, then how it ended.
 int32_t ship_poll(void) {
     int code = 0;

@@ -34,6 +34,7 @@ typedef int SDL_ScaleMode;
 #define SDL_PROP_PROCESS_CREATE_STDIN_NUMBER "SDL.process.create.stdin_option"
 #define SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER "SDL.process.create.stdout_option"
 #define SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN "SDL.process.create.stderr_to_stdout"
+#define SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN "SDL.process.create.background"
 #define SDL_min(a, b) ((a) < (b) ? (a) : (b))
 #define SDL_max(a, b) ((a) > (b) ? (a) : (b))
 #define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))

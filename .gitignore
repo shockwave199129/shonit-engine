@@ -7,6 +7,7 @@
 /crystal
 /dungeon
 /cube
+/starter-*
 /shonit-editor
 
 # Exported games, and the keys that lock them. Keep a copy of the keys somewhere safe

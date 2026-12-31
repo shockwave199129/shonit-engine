@@ -1,6 +1,53 @@
 # Making a game
 
-## Make a game
+## Begin with a game that works
+
+Build Shonit Editor once and start it:
+
+```
+blood build studio.main --release -o editor.exe
+.\editor.exe
+```
+
+Press **New game**, type a name, choose 3D or 2D, and press **Create it**. The editor makes a small game that already works,
+builds it and opens it. From then on it is in the editor's list. Without the window it is:
+
+```
+.\editor.exe new 3d "Space Cats"
+.\editor.exe open space_cats
+```
+
+Its files are in `games/space_cats`, and all of them are yours to change:
+
+| File | What it is | 3D | 2D |
+|---|---|---|---|
+| `levels` | The levels | Made with the mouse in the editor, F2 plays them | Maps as text. Save one while the game runs, and it changes at once |
+| `things.json` | What each kind of thing looks like and how it moves | Yes | |
+| The rules | Start with `update`: it runs 60 times a second. `draw` says what is seen | `game/game.blood` | `main.blood` |
+| `editor` | The game's own level editor. Players never get it | Yes | |
+| `game.json` | The title that players see. The code has it too, in `main.blood` | Yes | Yes |
+
+After changing the rules, open the game from the editor's list again. That builds it with the new code, and shows what the
+compiler says if there is a mistake. To give the game to others, press **Export a game**.
+
+### A new thing, from start to end
+
+In a 3D game, this makes hearts that throw the player into the air:
+
+1. In `things.json`, copy the `coin` entry, call it `"heart"` and change its `color`.
+2. In `game/game.blood`, below `if kind == "coin" { ... }`, add:
+
+```blood
+if kind == "heart" {
+    g.world.remove(id)
+    g.world.edit(me, { mut e => e.vel.y = 14.0 })
+    a.play(g.art.coin)
+}
+```
+
+3. Open the game in Shonit Editor, press **Add**, choose `heart`, click in the level, save, and press F2.
+
+## The smallest game, by hand
 
 Copy `games/dungeon` to `games/mygame`. In `package.blood`, change `dungeon` to `mygame`. Delete the
 copied tests, then replace `main.blood` with:

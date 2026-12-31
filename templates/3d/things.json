@@ -1,0 +1,43 @@
+{
+  "things": [
+    {"kind": "start",
+     "look": [{"mesh": "tube", "color": "#e4572e", "size": [0.6, 0.8, 0.6]},
+              {"mesh": "ball", "color": "#ffd9b3", "at": [0, 0.8, 0], "size": [0.55, 0.55, 0.55]},
+              {"mesh": "box", "color": "#24405a", "at": [0, 0.98, 0.22], "size": [0.36, 0.12, 0.14]}],
+     "body": {"how": "mover", "size": [0.6, 1.35, 0.6]}},
+
+    {"kind": "block",
+     "look": [{"mesh": "box", "color": "#b9ada0"}],
+     "body": {"how": "solid"}},
+
+    {"kind": "platform", "size": [2.4, 0.4, 2.4],
+     "look": [{"mesh": "box", "color": "#d98f3f"}],
+     "body": {"how": "solid"}},
+
+    {"kind": "tree",
+     "look": [{"mesh": "tube", "color": "#7b4f2c", "size": [0.4, 1.2, 0.4]},
+              {"mesh": "cone", "color": "#2f7d4f", "at": [0, 1.0, 0], "size": [2.2, 2.0, 2.2]},
+              {"mesh": "cone", "color": "#38915c", "at": [0, 2.1, 0], "size": [1.6, 1.6, 1.6]}],
+     "body": {"how": "solid", "size": [0.6, 3.5, 0.6]}},
+
+    {"kind": "coin", "spin": 140, "bob": 0.08,
+     "look": [{"mesh": "box", "texture": "shiny", "color": "#ffc83d", "size": [0.5, 0.5, 0.12]}],
+     "body": {"how": "touch", "size": [0.8, 0.8, 0.8]}},
+
+    {"kind": "spring",
+     "look": [{"mesh": "tube", "color": "#f4d35e", "size": [1, 0.2, 1]}, {"mesh": "tube", "color": "#e4572e", "at": [0, 0.2, 0], "size": [0.7, 0.1, 0.7]}],
+     "body": {"how": "touch", "size": [1, 0.35, 1]}},
+
+    {"kind": "crate", "size": [0.9, 0.9, 0.9],
+     "look": [{"mesh": "box", "color": "#b98a52"}],
+     "body": {"how": "loose", "weight": 12}},
+
+    {"kind": "ball", "size": [0.8, 0.8, 0.8],
+     "look": [{"mesh": "ball", "color": "#3a86d9"}],
+     "body": {"how": "loose", "shape": "ball", "weight": 4, "bounce": 0.7}},
+
+    {"kind": "flag",
+     "look": [{"mesh": "tube", "color": "#f2f4f5", "size": [0.12, 3, 0.12]}, {"mesh": "box", "color": "#d6322b", "at": [0.55, 2.2, 0], "size": [1, 0.7, 0.06]}],
+     "body": {"how": "touch", "size": [1.4, 3, 1.4]}}
+  ]
+}

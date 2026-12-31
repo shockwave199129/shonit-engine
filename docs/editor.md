@@ -9,6 +9,8 @@ blood build studio.main --release -o editor.exe
 .\editor.exe
 ```
 
+"New game" makes a game of your own, as [Making a game](making-a-game.md) shows, and it comes first in the list.
+
 Pick a level, and it opens as the game itself draws it, with the same models and light. F2, or Play, starts the
 game with your changes. F2 again, or Quit in the game's menu, comes back.
 
@@ -29,9 +31,9 @@ game with your changes. F2 again, or Quit in the game's menu, comes back.
 stop the player but are never drawn. The first save after starting the editor keeps the old file beside it, with `.bak`
 added. The editor has its own settings and saved games, so trying a level does not touch your real ones.
 
-### Your own game in the editor
+### A game that you made by hand in the editor
 
-A game whose level is an `engine.Level` file can be edited too:
+Games that begin with "New game" have an editor already. Another game whose level is an `engine.Level` file can be edited too:
 
 1. Split it as `games/showroom` is: the game in `games/mygame/game`, called `mygame.game`, and a `main.blood` beside that
    folder with only `main`. Add `"games/mygame/game"` to `workspace.blood`. A program cannot be used by another

@@ -37,6 +37,8 @@ blood build cube.main -o cube.exe
 blood build studio.main --release -o editor.exe
 ```
 
+**To make a game of your own**, start `.\editor.exe` and press **New game**. [How it goes on from there](docs/making-a-game.md).
+
 **On Linux** (Ubuntu 22.04, Debian 12, Fedora 36 or newer), build our SDL once, then the same without `.exe`:
 
 ```
@@ -71,7 +73,8 @@ Then start one, such as `.\archer.exe`. `blood test` runs every test. To give a 
 | `physics` | Physics for entities |
 | `editor`, `studio` | The level editor, and the program that opens each game in it |
 | `ship` | Exporting |
-| `games` | The example games. Each has its own code, levels, models and sounds |
+| `templates` | What a new game begins with, one for 3D and one for 2D |
+| `games` | The example games, and yours. Each has its own code, levels, models and sounds |
 | `docs` | The guides |
 | `tools` | Python scripts that made the enemies, the fox statue and the showroom's hall |
 
@@ -79,7 +82,7 @@ Then start one, such as `.\archer.exe`. `blood test` runs every test. To give a 
 
 ## Guides
 
-- [Making a game](docs/making-a-game.md): the first game, models, entities, physics, menus and keys
+- [Making a game](docs/making-a-game.md): a new game, models, entities, physics, menus and keys
 - [Making levels](docs/editor.md): the level editor, and levels as text
 - [Exporting](docs/exporting.md): a finished game for players, locked files, crash reports and the profiler
 - [Light and graphics](docs/graphics.md): shadows, ray tracing, lamps

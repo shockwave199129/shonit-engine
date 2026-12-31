@@ -1,0 +1,65 @@
+/// Whether the 3D starter can be won. `.github/scripts/starters.sh` puts this into a new game.
+namespace mygame.game.tests
+
+/// Puts the player on something and lets one moment pass.
+priv fn go_to(mut g: mygame.game.Game, at: math.Vec3, mut a: render.Audio) needs { render.Host, physics.Solver } {
+    let .Some(me) = g.me else { return }
+    g.world.edit(me, { mut e =>
+        e.pos = at
+        e.vel = math.Vec3.ZERO
+    })
+    let _ = mygame.game.update(mut g, engine.Input.new(), mut a)
+}
+
+test "the starter can be won, but not without the coins" {
+    provide { render.Host, physics.Solver } {
+        let _ = render.Host.app(std.bytes.of_str("Engine tests starter").view_of())
+        let texts = render.read_texts(mygame.game.FILES) catch { render.Failed { .. } => [] }
+        let files = render.Assets.with_texts(texts)
+        let g = mygame.game.create(mut files)
+        assert g.problem == ""
+        let a = render.Audio.new()
+        let flag = g.world.get(g.world.of_kind("flag")[0]).pos
+        let coins: Vec<math.Vec3> = []
+        for id in g.world.of_kind("coin") { coins.push(g.world.get(id).pos) }
+        assert coins.len() == 4
+        go_to(mut g, flag, mut a)
+        assert !g.won
+        for at in coins { go_to(mut g, at, mut a) }
+        assert g.left() == 0 && g.coins == 4
+        let spring = g.world.get(g.world.of_kind("spring")[0]).pos
+        go_to(mut g, spring, mut a)
+        let .Some(me) = g.me else { assert false; return }
+        assert g.world.get(me).vel.y > 10.0
+        go_to(mut g, flag, mut a)
+        assert g.won
+        go_to(mut g, math.Vec3.new(0.0, -20.0, 0.0), mut a)
+        assert g.feet().y > -1.0
+    }
+}
+
+test "it walks, jumps and lands" {
+    provide { render.Host, physics.Solver } {
+        let _ = render.Host.app(std.bytes.of_str("Engine tests starter").view_of())
+        let texts = render.read_texts(mygame.game.FILES) catch { render.Failed { .. } => [] }
+        let files = render.Assets.with_texts(texts)
+        let g = mygame.game.create(mut files)
+        let a = render.Audio.new()
+        for _ in 0..30 { let _ = mygame.game.update(mut g, engine.Input.new(), mut a) }
+        let from = g.feet()
+        let i = engine.Input.new()
+        i.key_down(.Char('w'))
+        for _ in 0..30 { let _ = mygame.game.update(mut g, i, mut a) }
+        assert g.feet().z < from.z - 2.0
+        let j = engine.Input.new()
+        j.key_down(.Space)
+        let _ = mygame.game.update(mut g, j, mut a)
+        let top = 0.0f32
+        for _ in 0..90 {
+            let _ = mygame.game.update(mut g, engine.Input.new(), mut a)
+            top = std.num.max<f32>(top, g.feet().y)
+        }
+        // High enough for the first block.
+        assert top > 1.2 && g.feet().y < 1.1
+    }
+}

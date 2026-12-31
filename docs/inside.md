@@ -37,6 +37,8 @@
 | `render/font` | the font (Inter) and `bake.py`, which turns it into the letter atlas |
 | `physics/physics.blood` | physics for entities |
 | `physics/physics_host.c` | the thin C layer over Box3D, and how movers walk |
+| `studio/own_games.blood` | making a new game from `templates`, building it and opening it |
+| `templates` | the starters for new games. `mygame` and `My Game` in them become the new game's name |
 | `tools/figures.py` | sculpts the enemies and the fox statue, with their bones and movements |
 | `tools/hall.py` | builds the showroom's hall from the walls in its level |
 

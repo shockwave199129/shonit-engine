@@ -1,0 +1,66 @@
+/// Whether the 2D starter can be won. `.github/scripts/starters.sh` puts this into a new game.
+namespace mygame.tests
+
+test "every coin and the door can be reached, and the last door wins" {
+    provide { render.Host } {
+        let _ = render.Host.app(std.bytes.of_str("Engine tests starter").view_of())
+        let texts = render.read_texts(mygame.LEVELS) catch { render.Failed { .. } => [] }
+        let files = render.Assets.with_texts(texts)
+        let g = mygame.create(mut files)
+        let a = render.Audio.new()
+        for level in 0..mygame.LEVELS.len() {
+            assert g.number == level && g.problem == "" && !g.won
+            // Every place that can be walked to from where the player begins.
+            let (x, y) = g.body().center()
+            let todo: Vec<(i64, i64)> = [g.map.cell_of(x, y)]
+            let seen: Vec<bool> = Vec.filled<bool>((g.map.cols * g.map.rows).to_u64(), false)
+            let door: Option<(i64, i64)> = .None
+            let coins: Vec<(i64, i64)> = []
+            let n: u64 = 0
+            while n < todo.len() {
+                let (c, r) = todo[n]
+                n += 1
+                let what = g.map.at(c, r) ?? '#'
+                if what == '#' { continue }
+                let k = (r * g.map.cols + c).to_u64()
+                if seen[k] { continue }
+                seen[k] = true
+                if what == 'o' { coins.push((c, r)) }
+                if what == '>' { door = .Some((c, r)) }
+                for next in [(c + 1, r), (c - 1, r), (c, r + 1), (c, r - 1)] { todo.push(next) }
+            }
+            assert coins.len() == g.left && coins.len() > 0
+            let .Some((dc, dr)) = door else { assert false; return }
+            g.enemies = []
+            coins.push((dc, dr))
+            for (c, r) in coins {
+                g.x = c.to_f32() * mygame.TILE + 7.0
+                g.y = r.to_f32() * mygame.TILE + 7.0
+                let _ = mygame.update(mut g, engine.Input.new(), mut a)
+            }
+        }
+        assert g.won
+    }
+}
+
+test "enemies turn round at walls, and touching one starts the map again" {
+    provide { render.Host } {
+        let _ = render.Host.app(std.bytes.of_str("Engine tests starter").view_of())
+        let texts = render.read_texts(mygame.LEVELS) catch { render.Failed { .. } => [] }
+        let files = render.Assets.with_texts(texts)
+        let g = mygame.create(mut files)
+        let a = render.Audio.new()
+        assert g.enemies.len() > 0
+        let way = g.enemies[0].dx + g.enemies[0].dy
+        let turned = false
+        for _ in 0..400 {
+            let _ = mygame.update(mut g, engine.Input.new(), mut a)
+            if g.enemies[0].dx + g.enemies[0].dy == 0.0 - way { turned = true }
+        }
+        assert turned && g.tries == 1
+        g.x = g.enemies[0].x
+        g.y = g.enemies[0].y
+        let _ = mygame.update(mut g, engine.Input.new(), mut a)
+        assert g.tries == 2
+    }
+}
