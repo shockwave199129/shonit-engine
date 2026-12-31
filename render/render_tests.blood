@@ -240,6 +240,23 @@ test "text is drawn where it is asked for, and wider text measures wider" {
     assert render.text_width("漢", 20.0) == render.text_width("?", 20.0)
 }
 
+test "Greek and Cyrillic letters are drawn, not question marks" {
+    let codes: Vec<u32> = []
+    for n in 0..render.FONT_COUNT { codes.push(render.FONT[n * 8].to_u32()) }
+    for text in ["АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя", "ҐЄІЇґєіїЎў", "ЂЈЉЊЋЏђјљњћџЃЅЌѓѕќ", "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρσςτυφχψω", "ΆΈΉΊΌΎΏάέήίόύώϊϋΐΰ"] {
+        for c in text.chars() { assert codes.contains(c) }
+    }
+    let seen: Vec<render.Image> = []
+    for text in ["?", "Ж", "Ω"] {
+        seen.push(provide { render.Host } { shot({ mut s, _b, _w =>
+            s.w = 200.0
+            s.h = 100.0
+            s.text(text, 80.0, 20.0, 40.0, render.rgb(0xffffff))
+        })? })
+    }
+    assert seen[1].pixels != seen[0].pixels && seen[2].pixels != seen[0].pixels && seen[1].pixels != seen[2].pixels
+}
+
 test "fog hides far things in the sky colour" {
     let i = provide { render.Host } { shot({ mut s, b, w =>
         s.sky = 0x112233

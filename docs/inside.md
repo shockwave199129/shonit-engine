@@ -42,7 +42,8 @@
 
 ## Limits
 
-- The font covers Western European letters and a few symbols. Others show as `?`.
+- The font covers Western European, Greek and Cyrillic letters and a few symbols. Others show as `?`. To add some, put them
+  in `CODES` in `render/font/bake.py` and run it. Bengali, Hindi and Arabic need more than that: their letters join and change places.
 - Sounds are loaded whole, so an hour-long OGG would use over a gigabyte of memory.
 - One sun, and 16 lamps that cast no shadows. All gamepads control the same player.
 - Model pictures larger than 2,048 pixels are made smaller. Models compressed with Draco or meshopt, and

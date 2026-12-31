@@ -11,7 +11,11 @@ from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import distance_transform_edt
 
 EM, SPREAD, OVER, WIDTH = 40, 5, 8, 512
-CODES = [*range(32, 127), *range(0xA1, 0x100), *map(ord, "–—‘’“”•…₹€←→↑↓✓×")]
+CODES = [
+    *range(32, 127), *range(0xA1, 0x100), *map(ord, "–—‘’“”•…₹€←→↑↓✓×"),
+    *range(0x384, 0x3CF),  # Greek
+    *range(0x400, 0x460), 0x490, 0x491,  # Cyrillic: Russian, Ukrainian, Belarusian, Bulgarian, Serbian, Macedonian
+]
 CODES = sorted(set(CODES))
 font = ImageFont.truetype(sys.argv[1], EM * OVER)
 missing = font.getmask(chr(0x10FFFE)).getbbox(), font.getlength(chr(0x10FFFE))

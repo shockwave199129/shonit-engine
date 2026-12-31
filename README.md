@@ -106,7 +106,7 @@ Help is welcome, from a typo to a new renderer. Fork the repository, make your c
 the owner reviews it and merges it into `main`. [How to do that](CONTRIBUTING.md).
 
 Good places to start: trying it on AMD and Intel graphics cards, or on Linux with a real card and sound; lamps that
-cast shadows; more letters for the font; a macOS version.
+cast shadows; Bengali, Hindi or Arabic letters; a macOS version.
 
 ## Licences
 
