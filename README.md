@@ -1,5 +1,7 @@
 # Shonit Engine
 
+[![Tests](https://github.com/shockwave199129/shonit-engine/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/shockwave199129/shonit-engine/actions/workflows/tests.yml)
+
 **Shonit Engine** is a 2D and 3D game engine written in [Blood](https://github.com/anomalyco/blood) 0.0.28, with a level editor and five example games.
 Shonit (শোণিত) means *blood* in Bengali and Sanskrit.
 
@@ -16,6 +18,10 @@ Shonit (শোণিত) means *blood* in Bengali and Sanskrit.
 |---|---|
 | ![Showroom](docs/images/showroom.jpg) | ![Shonit Editor](docs/images/editor.jpg) |
 | ![Crystal Island](docs/images/crystal-island.jpg) | ![Dungeon](docs/images/dungeon.jpg) |
+
+## Just play
+
+[Download the games](https://github.com/shockwave199129/shonit-engine/releases) for Windows or Linux, unpack one, and start the program in its folder.
 
 ## Start
 

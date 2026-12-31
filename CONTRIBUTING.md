@@ -22,6 +22,9 @@ merges it. You do not need to be given access to anything: work in your own copy
    ```
    blood test
    ```
+
+   On Windows a few tests may end with `exit 53`: they run in an empty folder, where they do not find `SDL3.dll`. GitHub runs those for
+   you. When a test "timed out" on a slow computer, add `--timeout 240`.
 5. Commit, push to your fork, and open a pull request to `main`:
 
    ```
@@ -29,7 +32,9 @@ merges it. You do not need to be given access to anything: work in your own copy
    git commit -m "Say what changed"
    git push -u origin what-it-is-about
    ```
-6. If something is asked for, push more commits to the same branch. The pull request updates itself.
+6. GitHub now builds and tests it on Windows and Linux, and starts every game on Linux. Under **Details** you see what went wrong,
+   and the page of the run has pictures of the games. For your first pull request the owner has to allow this once.
+7. If something is asked for, push more commits to the same branch. The pull request updates itself.
 
 ## What makes a change easy to merge
 
@@ -37,6 +42,7 @@ merges it. You do not need to be given access to anything: work in your own copy
 - A test for what you fixed or added, where one is possible. Tests are in the files that end in `_tests.blood`.
 - A screenshot or short clip for anything that can be seen, and the graphics card, driver and system you tried it on.
 - Code that looks like the code around it: short, few layers, comments that say why.
+- A line in [CHANGELOG.md](CHANGELOG.md) if people who use the engine will notice the change.
 - The guides in `docs` say the same as the code.
 - After changing a shader, run `render/shaders/build.sh` and commit `render/shaders.h` too.
 - `ship/seal.h` and `ship/old_glibc.h` are copies of those in `render`. Change both.
@@ -57,6 +63,15 @@ Never commit a `release.key`. It locks your exported games, and Git leaves it ou
 
 Shonit Engine is under the [MIT licence](LICENSE). By opening a pull request you say that the work is yours to give, and that
 it may be used under the same licence. Models and sounds may have their own licence if `CREDITS.md` names it.
+
+## Making a release (for the owner)
+
+1. Write what is new in `CHANGELOG.md` under `## 0.2.0` and merge it.
+2. On GitHub: **Actions**, **Release**, **Run workflow**, and type `0.2.0`. After about half an hour there is a draft on the Releases page.
+3. Download it, play it, then press **Edit** and **Publish release**.
+
+The games are locked with the secret `RELEASE_KEY` (Settings, Secrets and variables, Actions), which is the text in a `release.key`.
+[What that key is](docs/exporting.md#the-key).
 
 ## Reporting a problem
 
