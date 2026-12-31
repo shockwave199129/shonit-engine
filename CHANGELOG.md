@@ -1,13 +1,26 @@
 # Changes
 
-## Next
+## 0.2.0
 
-- Exported games have the engine's own licence in `Licences` too
-- `editor.exe export` names every game there is when it does not know the one you asked for
-- Windows: `blood test` passes without copying `SDL3.dll` anywhere, and a game without its `SDL3.dll` says what to do
+**To play**, download a game for your system, unpack the whole folder, and start the program in it. Nothing else has to be installed.
+Saved games and settings from 0.1.0 stay.
+
+New for players:
+
 - Dungeon has a third level, which is harder
+- A game without its `SDL3.dll` says what to do, instead of not starting
+- `Licences` has the engine's own licence too
+
+New for those who make games:
+
 - Text can be in Greek, Russian, Ukrainian, Belarusian, Bulgarian, Serbian and Macedonian
+- `editor.exe export` names every game there is when it does not know the one you asked for
+- Windows: `blood test` passes without copying `SDL3.dll` anywhere
 - Linux: `linux.sh` says what to install on Fedora and Arch too, and Fedora finds the SDL that it builds
+
+The games need Windows 10 or 11, or Linux from 2022 or newer, and a graphics card with DirectX 12 or Vulkan. Windows does not know these
+programs yet and shows a warning: press "More info", then "Run anyway". No AMD or Intel card has been tried so far, so please
+[tell us how it goes](https://github.com/shockwave199129/shonit-engine/issues/7).
 
 ## 0.1.0
 
