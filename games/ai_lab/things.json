@@ -46,7 +46,7 @@
               {"mesh": "tube", "color": "#24282d", "at": [0, 1.1, 0], "size": [0.5, 0.12, 0.5]},
               {"mesh": "ball", "texture": "metal", "color": "#5f7f9f", "at": [0, 1.1800000000000002, 0], "size": [0.6, 0.6, 0.6]},
               {"mesh": "box", "texture": "glowing", "color": "#8fd3ff", "at": [0, 1.4000000000000001, 0.24], "size": [0.34, 0.12, 0.14]}],
-     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.46, 0.34], "way": [0, -0.32, 1]},
+     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.46, 0.34], "panel": [0.34, 0.12], "way": [0, -0.32, 1]},
      "body": {"how": "mover", "size": [0.62, 1.7, 0.62]}},
 
     {"kind": "hunter",
@@ -54,7 +54,7 @@
               {"mesh": "tube", "color": "#24282d", "at": [0, 1.3, 0], "size": [0.5, 0.12, 0.5]},
               {"mesh": "ball", "texture": "metal", "color": "#8f5f5f", "at": [0, 1.3800000000000001, 0], "size": [0.6, 0.6, 0.6]},
               {"mesh": "box", "texture": "glowing", "color": "#8fd3ff", "at": [0, 1.6, 0.24], "size": [0.34, 0.12, 0.14]}],
-     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.6600000000000001, 0.34], "way": [0, -0.32, 1]},
+     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.6600000000000001, 0.34], "panel": [0.34, 0.12], "way": [0, -0.32, 1]},
      "body": {"how": "mover", "size": [0.62, 1.7, 0.62]}},
 
     {"kind": "sentinel",
@@ -62,7 +62,7 @@
               {"mesh": "tube", "color": "#24282d", "at": [0, 1.5, 0], "size": [0.5, 0.12, 0.5]},
               {"mesh": "ball", "texture": "metal", "color": "#7f7f55", "at": [0, 1.58, 0], "size": [0.6, 0.6, 0.6]},
               {"mesh": "box", "texture": "glowing", "color": "#8fd3ff", "at": [0, 1.8, 0.24], "size": [0.34, 0.12, 0.14]}],
-     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.8599999999999999, 0.34], "way": [0, -0.32, 1]},
+     "lamp": {"color": "#a8dcff", "strength": 9, "reach": 11, "cone": 62, "at": [0, 1.8599999999999999, 0.34], "panel": [0.34, 0.12], "way": [0, -0.32, 1]},
      "body": {"how": "mover", "size": [0.62, 1.7, 0.62]}}
   ]
 }

@@ -9,6 +9,7 @@
 - Lamps cast shadows, spotlights have beams, and lamps shine on metal
 - "World light" in the editor sets the sun, the sky and the camera of a level. "Bright view" helps with dark ones
 - Any thing in a level can be a lamp
+- Flat lamps: a ceiling panel, a tube or a visor shines from all of its face, with a beam, shadows and reflections of that shape
 - Shonit Editor has "New game": type a name, choose 3D or 2D, and a small game that works opens, ready to be changed
 - Your own games are in the editor's list, and are built with their newest code when they are opened
 - The engine, its games and the editor run on Macs with Apple processors, drawn with Metal. Exporting on a Mac does not work yet

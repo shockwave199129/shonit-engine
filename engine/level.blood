@@ -67,6 +67,8 @@ pub struct LampLook {
     pub at: Vec<f32> = []
     /// Which way a spotlight shines inside its thing. Left out, it is down.
     pub way: Vec<f32> = []
+    /// How wide and deep a flat panel is in metres. All of it shines, not only its middle.
+    pub panel: Vec<f32> = []
 }
 
 /// The light of a whole level: the sun, the sky and the camera. Angles are in degrees.
@@ -191,6 +193,7 @@ pub fn Thing.to_text(t: Thing) -> str {
         out.push(", \"lamp\": {\"color\": ${std.json.encode(l.color)}, \"strength\": ${plain(l.strength)}, \"reach\": ${plain(l.reach)}, \"cone\": ${plain(l.cone)}, \"shadows\": ${l.shadows}")
         if l.at.len() > 0 { out.push(", \"at\": ${row(l.at)}") }
         if l.way.len() > 0 { out.push(", \"way\": ${row(l.way)}") }
+        if l.panel.len() > 0 { out.push(", \"panel\": ${row(l.panel)}") }
         out.push("}")
     }
     if t.spin != 0.0 { out.push(", \"spin\": ${plain(t.spin)}") }

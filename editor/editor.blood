@@ -559,6 +559,7 @@ fn Editor.feel(e: Editor, f: u64) -> (f32, f32) {
         12 => (0.05, 0.5)
         20 | 21 => (0.5, 1.0)
         24 | 25 => (0.005, 0.05)
+        15 | 16 => (0.005, 0.05)
         26 => (0.5, 1.0)
         3 | 7 | 8 | 9 | 13 => (0.5, if e.snap == 0 && f != 13 { 0.0 } else { 5.0 })
         _ => (0.02, e.step())
@@ -587,7 +588,7 @@ fn Editor.lamp_shadows(mut e: Editor) -> Did needs { render.Host } {
     .Changed
 }
 
-/// 0 to 2 place, 3 turn, 4 to 6 size, 7 to 9 lean, 10 the name, 11 to 14 its lamp, 20 to 26 the light of the level.
+/// 0 to 2 place, 3 turn, 4 to 6 size, 7 to 9 lean, 10 the name, 11 to 16 its lamp, 20 to 26 the light of the level.
 fn Editor.fields(e: Editor) -> Vec<(u64, str)> {
     if e.shows_light() {
         if e.level.light is .None { return [] }
@@ -597,7 +598,7 @@ fn Editor.fields(e: Editor) -> Vec<(u64, str)> {
     let out: Vec<(u64, str)> = [(0, "X"), (1, "Y (up)"), (2, "Z"), (3, "Turn")]
     if e.can_grow(e.picked[0]) { for f in [(4u64, "Wide"), (5, "High"), (6, "Deep")] { out.push((f.0, f.1.clone())) } }
     for f in [(7u64, "Tilt x"), (8, "Tilt y"), (9, "Tilt z"), (10, "Name")] { out.push((f.0, f.1.clone())) }
-    if e.lamp_of(e.level, e.picked[0]) is .Some(_) { for f in [(11u64, "Lamp strength"), (12, "Lamp reach"), (13, "Cone (0 = round)"), (14, "Lamp colour  #")] { out.push((f.0, f.1.clone())) } }
+    if e.lamp_of(e.level, e.picked[0]) is .Some(_) { for f in [(11u64, "Lamp strength"), (12, "Lamp reach"), (13, "Cone (0 = round)"), (15, "Panel wide"), (16, "Panel deep"), (14, "Lamp colour  #")] { out.push((f.0, f.1.clone())) } }
     move out
 }
 
@@ -608,7 +609,7 @@ fn Editor.field(e: Editor, l: engine.Level, f: u64) -> f32 {
     }
     if f >= 11 {
         let .Some(p) = e.lamp_of(l, e.picked[0]) else { return 0.0 }
-        return match f { 11 => p.strength, 12 => p.reach, 13 => p.cone, _ => 0.0 }
+        return match f { 11 => p.strength, 12 => p.reach, 13 => p.cone, 15 | 16 => if p.panel.len() == 2 { p.panel[f - 15] } else { 0.0 }, _ => 0.0 }
     }
     let t = l.things[e.picked[0]]
     let s = e.size_of(t)
@@ -646,6 +647,11 @@ fn Editor.set_field(mut e: Editor, f: u64, to: f32) {
             11 => l.strength = std.num.clamp<f32>(to, 0.0, 200.0)
             12 => l.reach = std.num.clamp<f32>(to, 0.5, 200.0)
             13 => l.cone = std.num.clamp<f32>(to, 0.0, 150.0)
+            15 | 16 => {
+                // A panel with only one of its sizes would not shine as one.
+                if l.panel.len() != 2 { l.panel = [0.2, 0.2] }
+                l.panel[f - 15] = std.num.clamp<f32>(to, 0.0, 100.0)
+            }
             _ => {}
         }
         e.level.things[n].lamp = .Some(move l)

@@ -61,7 +61,9 @@ scene.light(render.Lamp { at: place, color: 0xdcebff, strength: 14.0, reach: 14.
 ```
 
 Walls, things and characters stop this light, with rays or without. The haze in the air is lit only where the light gets to, so a
-spotlight has a beam. What glows by itself throws no shadow, so a lamp may stand inside its own glass. There is room for
+spotlight has a beam. For a flat light such as a ceiling panel, a tube or a window, give the size of its face:
+`panel: math.Vec2.new(1.2, 0.3)`, and `side` for the way its width goes. Then light, haze and shine come from all of it.
+`haze: false` makes a light whose place cannot be seen in the air or in shiny things, for lighting up a character. What glows by itself throws no shadow, so a lamp may stand inside its own glass. There is room for
 the shadows of 5 lamps that shine all round; a spotlight needs a sixth of that. Those furthest away go without. Each lamp with
 shadows draws what is around it again, up to six times, so give a small lamp a small `reach` and `shadows: false`.
 

@@ -30,9 +30,9 @@
 #define LAMP_NEAR 0.12f
 // Directions and distances have to be exact.
 #define GUIDE_FORMAT SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT
-// How many there are, then 12 numbers for each of 16 lamps.
+// How many there are, then 16 numbers for each of 16 lamps.
 #define LAMPS 16
-#define LAMP_FLOATS (4 + LAMPS * 12)
+#define LAMP_FLOATS (4 + LAMPS * 16)
 // How often the light that bounces is smoothed.
 #define BLURS 3
 #define SETTING_FLOATS (48 + LAMP_FLOATS)
@@ -833,8 +833,8 @@ static void draw_all(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, Pass wh
     }
 }
 
-// What a lamp sees through one square: its middle, how far it reaches, three directions and how wide it sees.
-typedef struct { float at[3], reach, f[3], r[3], u[3], wide; } Sight;
+// What a lamp sees through one square: its middle, how far it reaches, three directions, how wide it sees and from how near.
+typedef struct { float at[3], reach, f[3], r[3], u[3], wide, first; } Sight;
 
 static float dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
@@ -876,7 +876,7 @@ static void draw_sight(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const
     SDL_Rect area = { (int)(square % 8 * SQUARE), (int)(SHADOW_SIZE + square / 8 * SQUARE), SQUARE, SQUARE };
     SDL_SetGPUViewport(pass, &(SDL_GPUViewport){ (float)area.x, (float)area.y, SQUARE, SQUARE, 0.0f, 1.0f });
     SDL_SetGPUScissor(pass, &area);
-    float view[16], z = s->reach / (s->reach - LAMP_NEAR);
+    float view[16], z = s->reach / (s->reach - s->first);
     for (int k = 0; k < 3; k++) {
         view[k * 4] = s->r[k] / s->wide;
         view[k * 4 + 1] = s->u[k] / s->wide;
@@ -885,7 +885,7 @@ static void draw_sight(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const
     }
     view[12] = -dot3(s->at, s->r) / s->wide;
     view[13] = -dot3(s->at, s->u) / s->wide;
-    view[14] = -(dot3(s->at, s->f) + LAMP_NEAR) * z;
+    view[14] = -(dot3(s->at, s->f) + s->first) * z;
     view[15] = -dot3(s->at, s->f);
     SDL_PushGPUVertexUniformData(cmd, 0, view, sizeof view);
     int now = -1;
@@ -923,17 +923,22 @@ static void draw_lamps(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, const
     int count = SDL_clamp((int)lamps[0], 0, LAMPS);
     bool ready = false;
     for (int i = 0; i < count; i++) {
-        const float *l = lamps + 4 + i * 12;
+        const float *l = lamps + 4 + i * 16;
         bool spot = l[11] > -1.5f;
         int first = (int)l[7] - 1, faces = spot ? 1 : 6;
-        if (first < 0 || first + faces > SQUARES || l[3] <= LAMP_NEAR * 2) continue;
+        if (first < 0 || first + faces > SQUARES || SDL_fabsf(l[3]) <= LAMP_NEAR * 2) continue;
         if (!ready && !make_balls()) return;
         ready = true;
         for (int face = 0; face < faces; face++) {
-            Sight s = { .at = { l[0], l[1], l[2] }, .reach = l[3], .wide = 1.04f };
+            Sight s = { .at = { l[0], l[1], l[2] }, .reach = SDL_fabsf(l[3]), .wide = 1.04f, .first = LAMP_NEAR };
             if (spot) {
                 SDL_memcpy(s.f, l + 8, sizeof s.f);
                 s.wide = SDL_sqrtf(SDL_max(1.0f - l[11] * l[11], 0.0f)) / SDL_max(l[11], 0.05f) * 1.04f;
+                // A panel's beam is as wide as the panel where it begins, as if it came from a place behind it.
+                float behind = SDL_max(SDL_sqrtf(dot3(l + 12, l + 12)), l[15]) / s.wide;
+                for (int k = 0; k < 3; k++) s.at[k] -= s.f[k] * behind;
+                s.reach += behind;
+                s.first += behind;
             } else s.f[face / 2] = face % 2 ? -1.0f : 1.0f;
             float up[3] = { 0, 1, 0 };
             if (SDL_fabsf(s.f[1]) > 0.99f) up[0] = 1, up[1] = 0;
@@ -1059,7 +1064,7 @@ static void bounce_light(SDL_GPUCommandBuffer *cmd, const float *settings, const
 // scaled to the edge of the window; 44 rays to the sun for each pixel, or 0 for no ray tracing, how
 // large the sun looks, rays for each pixel of a mirror, and the size 3D is drawn at, from 0.25 to 1;
 // 48 how many lamps there are, 1 to let the card's ray tracing hardware do that work, with it
-// rays for each pixel for light that bounces or 0 for none, how strong the light of the sky is, then 12 for each, as in
+// rays for each pixel for light that bounces or 0 for none, how strong the light of the sky is, then 16 for each, as in
 // common.hlsli.
 // `copies`: 20 numbers for each copy, which are the matrix that places it and its tint.
 // `batches`: 5 numbers each, which are a mesh, a texture, the first copy, how many copies, and 1 when
