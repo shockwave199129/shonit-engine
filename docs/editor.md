@@ -53,7 +53,7 @@ Any kind of thing can shine. In `things.json`:
 {"kind": "torch", "look": [...], "lamp": {"color": "#ffb765", "strength": 5, "reach": 9, "at": [0, 2, 0]}}
 ```
 
-`cone`, `"shadows": false` and `way`, where a spotlight points inside the thing, go in there too. `scene.draw_world(world)` lights all of it, so a game needs no code for this.
+`cone`, `"shadows": false` and `way`, where a spotlight points inside the thing, go in there too. For a flat lamp such as a ceiling panel, `"panel": [1.2, 0.28]` is how wide and deep its face is; all of it then shines. `scene.draw_world(world)` lights all of it, so a game needs no code for this.
 
 ### A game that you made by hand in the editor
 

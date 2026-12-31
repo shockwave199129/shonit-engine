@@ -164,6 +164,12 @@ pub struct Lamp {
     pub cone: f32 = 0.0
     /// Which way a spotlight shines.
     pub way: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    /// How wide and deep a flat panel is in metres. All of it shines, with a cone of 120 degrees if `cone` is 0.
+    pub panel: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    /// Which way the width of a panel goes.
+    pub side: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    /// Whether it lights up the haze in the air round it and shows in shiny things. Turn it off for a light that nobody should see the source of.
+    pub haze: bool = true
 }
 
 /// One frame: the 3D camera, the light and the things to draw. flat.blood has the 2D calls.
@@ -260,7 +266,7 @@ pub fn Scene.lamp(mut s: Scene, at: math.Vec3, color: u32, strength: f32, reach:
 /// round, and a spotlight needs a sixth of that; when it runs out, those further away shine without shadows.
 pub fn Scene.light(mut s: Scene, l: Lamp) { if l.strength > 0.0 && l.reach > 0.3 { s.lamps.push(l) } }
 
-/// Four numbers with how many lamps there are, then twelve for each of 16.
+/// Four numbers with how many lamps there are, then sixteen for each of 16.
 priv fn Scene.put_lamps(s: Scene, mut out: Vec<f32>) {
     let order: Vec<(u64, u64)> = []
     for n in 0..s.lamps.len() {
@@ -278,13 +284,17 @@ priv fn Scene.put_lamps(s: Scene, mut out: Vec<f32>) {
         if n < count {
             let l = s.lamps[order[n].1]
             let c = rgb(l.color)
-            let needs: u64 = if l.cone > 0.0 { 1 } else { 6 }
+            let flat = l.panel.x > 0.0 && l.panel.y > 0.0
+            let cone = if flat && l.cone <= 0.0 { 120.0f32 } else { l.cone }
+            let needs: u64 = if cone > 0.0 { 1 } else { 6 }
             let has = s.real && s.lamp_shadows && l.shadows && square + needs <= 32
             let way = l.way.normalize_or_zero()
-            let half = if l.cone > 0.0 { std.f32.cos(std.num.clamp<f32>(l.cone, 2.0, 150.0) * 0.5 * 0.017453292) } else { -2.0 }
-            for v in [l.at.x, l.at.y, l.at.z, l.reach, c.r * l.strength, c.g * l.strength, c.b * l.strength, if has { (square + 1).to_f32() } else { 0.0 }, way.x, way.y, way.z, half] { out.push(v) }
+            let half = if cone > 0.0 { std.f32.cos(std.num.clamp<f32>(cone, 2.0, 150.0) * 0.5 * 0.017453292) } else { -2.0 }
+            // Square to the way that it shines.
+            let across = l.side.sub(way.scale(l.side.dot(way))).normalize_or_zero().scale(if flat { l.panel.x * 0.5 } else { 0.0 })
+            for v in [l.at.x, l.at.y, l.at.z, if l.haze { l.reach } else { 0.0 - l.reach }, c.r * l.strength, c.g * l.strength, c.b * l.strength, if has { (square + 1).to_f32() } else { 0.0 }, way.x, way.y, way.z, half, across.x, across.y, across.z, if flat { l.panel.y * 0.5 } else { 0.0 }] { out.push(v) }
             if has { square += needs }
-        } else { for _ in 0..12 { out.push(0.0) } }
+        } else { for _ in 0..16 { out.push(0.0) } }
     }
 }
 

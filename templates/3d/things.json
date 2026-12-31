@@ -43,7 +43,7 @@
 
     {"kind": "spotlight",
      "look": [{"mesh": "tube", "color": "#3a3f45", "size": [0.3, 0.3, 0.3]}, {"mesh": "tube", "texture": "glowing", "color": "#eaf4ff", "at": [0, -0.03, 0], "size": [0.24, 0.03, 0.24]}],
-     "lamp": {"color": "#dcebff", "strength": 14, "reach": 14, "cone": 60, "at": [0, -0.1, 0]}},
+     "lamp": {"color": "#dcebff", "strength": 14, "reach": 14, "cone": 60, "at": [0, -0.06, 0], "panel": [0.24, 0.24]}},
 
     {"kind": "flag",
      "look": [{"mesh": "tube", "color": "#f2f4f5", "size": [0.12, 3, 0.12]}, {"mesh": "box", "color": "#d6322b", "at": [0.55, 2.2, 0], "size": [1, 0.7, 0.06]}],

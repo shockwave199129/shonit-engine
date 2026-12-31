@@ -23,6 +23,13 @@ priv fn night(change: |mut render.Scene| -> ()) -> render.Image needs { render.H
     render.read()?
 }
 
+/// The lightest place along the middle of the left half.
+priv fn most(i: render.Image) -> u8 {
+    let m: u8 = 0
+    for n in 0..50u64 { m = std.num.max<u8>(m, pixel(i, n.to_f32() * 0.01, 0.5).0) }
+    m
+}
+
 priv fn lamp(x: f32) -> render.Lamp { render.Lamp { at: math.Vec3.new(x, 1.5, 0.0), color: 0xffffff, strength: 6.0, reach: 12.0 } }
 
 /// Metres to the right of the middle become a part of the picture's width.
@@ -52,6 +59,30 @@ test "a spotlight lights only what is in its cone" {
     let i = provide { render.Host } { night({ mut s => s.light(render.Lamp { at: math.Vec3.new(-2.5, 3.0, 0.0), color: 0xffffff, strength: 12.0, reach: 12.0, cone: 50.0 }) })? }
     assert seen(i, -2.5, 0.0) > 90
     assert seen(i, -5.0, 0.0) < 6 && seen(i, -2.5, 3.0) < 6
+}
+
+test "a flat panel shines from all of its face, and only to its front" {
+    let panel = render.Lamp { at: math.Vec3.new(-2.5, 1.0, 0.0), color: 0xffffff, strength: 4.0, reach: 9.0, cone: 60.0, panel: math.Vec2.new(3.0, 0.3) }
+    for shadows in [false, true] {
+        let point = provide { render.Host } { night({ mut s => s.light(render.Lamp { shadows, panel: math.Vec2.new(0.0, 0.0), ..panel }) })? }
+        let long = provide { render.Host } { night({ mut s => s.light(render.Lamp { shadows, ..panel }) })? }
+        let deep = provide { render.Host } { night({ mut s => s.light(render.Lamp { shadows, side: math.Vec3.new(0.0, 0.0, 1.0), ..panel }) })? }
+        // Under its ends it is as light as under its middle, where a single place would leave darkness.
+        let middle = seen(long, -2.5, 0.2).to_i64()
+        for x in [-3.7f32, -1.3] { assert (seen(long, x, 0.2).to_i64() - middle).abs() < 14 && seen(point, x, 0.2) < 12 }
+        assert middle > 60 && seen(long, -2.5, 1.4) < 12 && seen(deep, -2.5, 1.2) > 60 && seen(deep, -3.9, 0.0) < 12
+    }
+    // It throws shadows: the wall at x = 1 keeps the light of a panel beside it to its own side.
+    let near = provide { render.Host } { night({ mut s => s.light(render.Lamp { cone: 140.0, ..panel }) })? }
+    assert seen(near, 0.6, 0.0) > 8 && seen(near, 1.6, 0.0) < 5
+}
+
+test "a light without haze cannot be seen in the air" {
+    let there = render.Lamp { at: math.Vec3.new(-2.5, 6.0, 0.0), color: 0xffffff, strength: 9.0, reach: 5.0, shadows: false }
+    let with = provide { render.Host } { night({ mut s => s.light(there) })? }
+    let without = provide { render.Host } { night({ mut s => s.light(render.Lamp { haze: false, ..there }) })? }
+    // It hangs so high that its light does not get to the floor.
+    assert most(with) > 20 && most(without) < 5
 }
 
 test "there is only room for so many shadows, and the others still shine" {

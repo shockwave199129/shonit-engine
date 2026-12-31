@@ -53,7 +53,7 @@ pub fn Scene.draw_world(mut s: Scene, w: engine.World) {
         let e = w.get(id)
         if e.lamp is .Some(l) {
             let q = e.facing()
-            s.light(Lamp { at: e.pos.add(q.mul_vec3(l.at.mul(e.size))), color: l.color, strength: l.strength, reach: l.reach, shadows: l.shadows, cone: l.cone, way: q.mul_vec3(l.way) })
+            s.light(Lamp { at: e.pos.add(q.mul_vec3(l.at.mul(e.size))), color: l.color, strength: l.strength, reach: l.reach, shadows: l.shadows, cone: l.cone, way: q.mul_vec3(l.way), panel: math.Vec2.new(l.panel.x * e.size.x, l.panel.y * e.size.z), side: q.mul_vec3(math.Vec3.new(1.0, 0.0, 0.0)) })
         }
         let float = if e.bob == 0.0 { 0.0f32 } else { std.f32.sin(w.time * 2.5 + e.pos.x) * e.bob }
         let at = math.Mat4.from_scale_rotation_translation(e.size, e.facing(), e.pos.add(math.Vec3.new(0.0, float, 0.0)))

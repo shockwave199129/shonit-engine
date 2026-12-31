@@ -31,9 +31,10 @@ pub struct Collider {
 @derive(Copy)
 pub struct Trip { pub from: math.Vec3, pub to: math.Vec3, pub seconds: f32 }
 
-/// A lamp that goes along with an entity. `at` is inside it, and `cone` is 0 for one that shines all round.
+/// A lamp that goes along with an entity. `at` is inside it, `cone` is 0 for one that shines all round, and `panel` is how wide and
+/// deep a flat one is.
 @derive(Copy)
-pub struct Lamp { pub color: u32, pub strength: f32, pub reach: f32, pub cone: f32, pub shadows: bool, pub at: math.Vec3, pub way: math.Vec3 }
+pub struct Lamp { pub color: u32, pub strength: f32, pub reach: f32, pub cone: f32, pub shadows: bool, pub at: math.Vec3, pub way: math.Vec3, pub panel: math.Vec2 }
 
 pub struct Entity {
     pub kind: str
@@ -484,7 +485,10 @@ priv fn entity_of(t: Thing, base: Thing, who: str, mesh: |str| -> u32, texture: 
         if !(l.strength >= 0.0 && l.strength <= 1000.0 && l.reach >= 0.0 && l.reach <= 500.0 && l.cone >= 0.0 && l.cone <= 150.0) {
             fail BadLevel { why: "$whose the lamp's \"strength\" goes from 0 to 1000, \"reach\" from 0 to 500 and \"cone\" from 0 to 150." }
         }
-        lamp = .Some(Lamp { color, strength: l.strength, reach: l.reach, cone: l.cone, shadows: l.shadows, at: three(l.at, 0.0, "$whose the lamp's \"at\"")?, way: if l.way.len() > 0 { three(l.way, 0.0, "$whose the lamp's \"way\"")? } else { math.Vec3.new(0.0, -1.0, 0.0) } })
+        if l.panel.len() != 0 && !(l.panel.len() == 2 && l.panel[0] >= 0.0 && l.panel[1] >= 0.0 && l.panel[0] <= 100.0 && l.panel[1] <= 100.0) {
+            fail BadLevel { why: "$whose the lamp's \"panel\" needs two numbers from 0 to 100, how wide and how deep it is." }
+        }
+        lamp = .Some(Lamp { color, strength: l.strength, reach: l.reach, cone: l.cone, shadows: l.shadows, at: three(l.at, 0.0, "$whose the lamp's \"at\"")?, way: if l.way.len() > 0 { three(l.way, 0.0, "$whose the lamp's \"way\"")? } else { math.Vec3.new(0.0, -1.0, 0.0) }, panel: if l.panel.len() == 2 { math.Vec2.new(l.panel[0], l.panel[1]) } else { math.Vec2.new(0.0, 0.0) } })
     }
     let tilt = three(if t.tilt.len() > 0 { t.tilt } else { base.tilt }, 0.0, "$who \"tilt\"")?.scale(0.017453292)
     let lean = math.Quat.from_rotation_y(tilt.y).mul(math.Quat.from_rotation_x(tilt.x)).mul(math.Quat.from_rotation_z(tilt.z))
