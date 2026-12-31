@@ -28,6 +28,19 @@ test "every game that can be exported is there, with all the files it asks for" 
     }
 }
 
+test "every licence that goes along is there, and the engine's own is one of them" {
+    provide { ship.Files } {
+        for (from, _) in ship.LICENCES { assert ship.Files.exists(std.bytes.of_str(from).view_of()) == 1 }
+    }
+    assert ship.LICENCES[0].0 == "LICENSE"
+}
+
+test "asking for an unknown game names every game there is" {
+    let said = studio.no_game("chess")
+    assert said.contains("chess")
+    for (game, _) in studio.GAMES { assert said.contains(game) }
+}
+
 test "a game that is not there says so" {
     provide { ship.Files } {
         let j = ship.Job.new("no such game", "Nothing")

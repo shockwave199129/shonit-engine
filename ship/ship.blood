@@ -49,7 +49,8 @@ pub struct Job {
 }
 
 /// Everything the engine is made with that asks to be named.
-priv const LICENCES: [(str, str); 4] = [
+const LICENCES: [(str, str); 5] = [
+    ("LICENSE", "Shonit Engine.txt")
     ("render/vendor/SDL3-LICENSE.txt", "SDL3 (changed, with ray tracing added).txt"), ("render/vendor/cgltf/LICENSE", "cgltf.txt")
     ("render/font/OFL.txt", "Inter font.txt"), ("physics/vendor/box3d/LICENSE", "Box3D.txt")
 ]
