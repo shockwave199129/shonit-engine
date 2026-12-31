@@ -1,0 +1,124 @@
+# Makes the downloads for players. Only someone who may write to this repository can start it:
+# Actions, Release, Run workflow. The result is a draft, which nobody else sees until it is published.
+#
+# It needs the secret RELEASE_KEY: the text in a release.key. With another key, players lose their saved games.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version, such as 0.1.0. CHANGELOG.md must say what is in it
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  VERSION: ${{ inputs.version }}
+  SDL_AUDIO_DRIVER: dummy
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Is everything there?
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || stop "Start this from main"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "The version has to look like 0.1.0"
+          [[ "$RELEASE_KEY" =~ ^[0-9a-f]{64}$ ]] || stop "The secret RELEASE_KEY is missing, or is not the text of a release.key (64 letters and digits)"
+          bash .github/scripts/notes.sh "$VERSION" > /dev/null || stop "CHANGELOG.md says nothing about $VERSION"
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then stop "There is a release v$VERSION already"; fi
+
+  games:
+    name: Games for ${{ matrix.system }}
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - { system: Windows, runs-on: windows-2025, editor: ./editor.exe }
+          - { system: Linux, runs-on: ubuntu-24.04, editor: ./shonit-editor }
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Test
+        # The tests draw real pictures, so they need a screen.
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a -s "-screen 0 1280x800x24" blood test; else blood test; fi
+      - name: Export
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+          EDITOR_PROGRAM: ${{ matrix.editor }}
+        run: |
+          blood build studio.main --release -o "$EDITOR_PROGRAM"
+          for game in archer crystal showroom dungeon; do
+            printf %s "$RELEASE_KEY" > games/$game/release.key
+            "$EDITOR_PROGRAM" export $game
+          done
+          rm games/*/release.key
+      - name: Start each exported game
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/try.sh pictures "finished/The Shrine Archer/The Shrine Archer" "finished/Crystal Island/Crystal Island" "finished/Showroom/Showroom" "finished/Dungeon/Dungeon"
+      - name: Pack
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          mkdir out
+          for title in "The Shrine Archer" "Crystal Island" "Showroom" "Dungeon"; do
+            to="out/${title// /-}-$VERSION-$SYSTEM"
+            if [ "$SYSTEM" = Windows ]; then
+              (cd finished && 7z a -tzip -bso0 "../$to.zip" "$title")
+            else cp "finished/$title.tar.gz" "$to.tar.gz"; fi
+          done
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: games-${{ matrix.system }}
+          path: out
+          compression-level: 0
+          retention-days: 7
+
+  draft:
+    name: Draft
+    needs: games
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          pattern: games-*
+          merge-multiple: true
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash .github/scripts/notes.sh "$VERSION" > notes.md
+          (cd out && sha256sum -- * > SHA256SUMS.txt)
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Shonit Engine $VERSION" --notes-file notes.md out/*
+          echo "The draft is on the Releases page. Try the games, then press Edit and Publish." >> "$GITHUB_STEP_SUMMARY"

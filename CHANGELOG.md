@@ -1,0 +1,31 @@
+# Changes
+
+## 0.1.0
+
+The first release: the engine, its level editor, and four games to try.
+
+**To play**, download a game for your system, unpack the whole folder, and start the program in it. Nothing else has to be installed.
+
+| Game | What it is |
+|---|---|
+| **The Shrine Archer** | Guard a shrine with a bow through five waves of enemies. Mouse to aim, hold right click for a power shot |
+| **Crystal Island** | A 3D platform game: collect the crystals and find the way to the sky |
+| **Showroom** | Mirrors, moving boxes and a dancing robot, to try the light and the physics |
+| **Dungeon** | A small 2D game with a sword and slimes |
+
+- Windows 10 or 11, or Linux from 2022 or newer (Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3), with an Intel or AMD processor
+- A graphics card with DirectX 12 or Vulkan. Ray tracing in hardware has been tried on an NVIDIA RTX 5060 only; on other cards,
+  please [tell us how it goes](https://github.com/shockwave199129/shonit-engine/issues/new/choose)
+- Windows does not know these programs yet and shows a warning. Press "More info", then "Run anyway"
+
+**To make games**, get the source code instead. The [README](https://github.com/shockwave199129/shonit-engine#start) shows how to begin.
+
+What the engine can do:
+
+- 3D with bones and animations, realistic light, shadows, lamps, a sky, and ray tracing in shaders or in hardware (DXR and Vulkan)
+- 2D with pictures, tile maps and text
+- Physics, pathfinding, particles, sound, gamepads, menus, saved games, and keys that players can change
+- Shonit Editor, a level editor as a program of its own
+- Exporting a game into one folder, with its files locked, and crash reports
+
+It is young: the language Blood is still changing, and so may the engine. There is no macOS version.
