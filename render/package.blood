@@ -5,10 +5,11 @@ Package {
         Dep { name: "engine" }
         Dep { name: "math", source: .Blood }
     ]
+    // On Windows SDL is loaded when it is first used, so that tests which never use it start without it.
     ffi: Ffi {
         symbols: ["render_*"]
         common: Link { c_sources: ["render_host.c", "render_media.c", "render_model.c", "render_rays.c", "render_ship.c"], include_dirs: [".", "vendor/include"], c_flags: ["-std=c23", "-O2"] }
-        windows: Link { libs: ["SDL3"], lib_dirs: ["vendor/lib"] }
+        windows: Link { libs: ["SDL3"], lib_dirs: ["vendor/lib"], ld_flags: ["-Wl,/DELAYLOAD:SDL3.dll"] }
         linux: Link { libs: ["SDL3"], ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"] }
     }
 }
