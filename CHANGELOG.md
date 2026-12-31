@@ -1,18 +1,31 @@
 # Changes
 
-## Next
+## 0.3.0
 
-- Behaviour trees, kept in files that count while the game runs
-- Enemies can look ahead: `engine.foresee` plays a situation through many times and picks what ends best
-- Walkers start and stop softly, keep apart and get out of corners. Ways can be found for walkers of any size, anywhere in the world
-- **AI Lab**, a small game about three robots that see, hear and plan. V shows what they think
-- Lamps cast shadows, spotlights have beams, and lamps shine on metal
-- "World light" in the editor sets the sun, the sky and the camera of a level. "Bright view" helps with dark ones
-- Any thing in a level can be a lamp
-- Flat lamps: a ceiling panel, a tube or a visor shines from all of its face, with a beam, shadows and reflections of that shape
+**To play**, download a game for your system, unpack the whole folder, and start the program in it. Nothing else has to be installed.
+Saved games and settings from 0.2.0 stay.
+
+New for players:
+
+- **AI Lab**, a small game about three robots that see, hear and plan. Take the four green cells and leave by the bright door. V shows what the
+  robots think
+
+New for those who make games:
+
 - Shonit Editor has "New game": type a name, choose 3D or 2D, and a small game that works opens, ready to be changed
 - Your own games are in the editor's list, and are built with their newest code when they are opened
-- The engine, its games and the editor run on Macs with Apple processors, drawn with Metal. Exporting on a Mac does not work yet
+- Behaviour trees, kept in files that count while the game runs. [Making characters think](https://github.com/shockwave199129/shonit-engine/blob/main/docs/ai.md) explains them
+- Enemies can look ahead: `engine.foresee` plays a situation through many times and picks what ends best
+- Walkers start and stop softly, keep apart and get out of corners. Ways can be found for walkers of any size, anywhere in the world
+- Lamps cast shadows, spotlights have beams, and lamps shine on metal. Any thing in a level can be a lamp
+- Flat lamps: a ceiling panel, a tube or a visor shines from all of its face, with a beam, shadows and reflections of that shape
+- "World light" in the editor sets the sun, the sky and the camera of a level. "Bright view" helps with dark ones
+- The engine, its games and the editor run on Macs with Apple processors (M1 or newer, macOS 15 or newer), drawn with Metal. They have to be built
+  from the source there: exporting on a Mac does not work yet, so there are no downloads for Macs
+
+The games need Windows 10 or 11, or Linux from 2022 or newer, and a graphics card with DirectX 12 or Vulkan. Windows does not know these
+programs yet and shows a warning: press "More info", then "Run anyway". We have only tried a GeForce RTX 5060 so far. If you have a Mac, or an AMD or
+Intel card, please [tell us how it goes](https://github.com/shockwave199129/shonit-engine/issues).
 
 ## 0.2.0
 

@@ -73,20 +73,20 @@ jobs:
           EDITOR_PROGRAM: ${{ matrix.editor }}
         run: |
           blood build studio.main --release -o "$EDITOR_PROGRAM"
-          for game in archer crystal showroom dungeon; do
+          for game in archer crystal showroom dungeon ai_lab; do
             printf %s "$RELEASE_KEY" > games/$game/release.key
             "$EDITOR_PROGRAM" export $game
           done
           rm games/*/release.key
       - name: Start each exported game
         if: runner.os == 'Linux'
-        run: bash .github/scripts/try.sh pictures "finished/The Shrine Archer/The Shrine Archer" "finished/Crystal Island/Crystal Island" "finished/Showroom/Showroom" "finished/Dungeon/Dungeon"
+        run: bash .github/scripts/try.sh pictures "finished/The Shrine Archer/The Shrine Archer" "finished/Crystal Island/Crystal Island" "finished/Showroom/Showroom" "finished/Dungeon/Dungeon" "finished/AI Lab/AI Lab"
       - name: Pack
         env:
           SYSTEM: ${{ matrix.system }}
         run: |
           mkdir out
-          for title in "The Shrine Archer" "Crystal Island" "Showroom" "Dungeon"; do
+          for title in "The Shrine Archer" "Crystal Island" "Showroom" "Dungeon" "AI Lab"; do
             to="out/${title// /-}-$VERSION-$SYSTEM"
             if [ "$SYSTEM" = Windows ]; then
               (cd finished && 7z a -tzip -bso0 "../$to.zip" "$title")
