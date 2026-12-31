@@ -4,6 +4,7 @@
 
 - Exported games have the engine's own licence in `Licences` too
 - `editor.exe export` names every game there is when it does not know the one you asked for
+- Windows: `blood test` passes without copying `SDL3.dll` anywhere, and a game without its `SDL3.dll` says what to do
 
 ## 0.1.0
 

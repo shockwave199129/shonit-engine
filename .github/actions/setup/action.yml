@@ -92,7 +92,5 @@ runs:
         if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:SHA256) { throw "The download is damaged or has changed" }
         Expand-Archive $file $to
         "$to\bin" >> $env:GITHUB_PATH
-        # Blood runs tests in empty folders and without PATH, so this is the only place where all of them find it.
-        Copy-Item SDL3.dll "$env:SystemRoot\System32\"
         & "$to\bin\blood.exe" --version
         if ($LASTEXITCODE -ne 0) { throw "Blood does not start" }

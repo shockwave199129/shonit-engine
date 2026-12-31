@@ -1,10 +1,11 @@
 /// Makes finished games for players. Only the editor uses it, together with `render`, which brings SDL.
 Package {
     name: "ship"
+    // On Windows SDL is loaded when it is first used, so that tests which never use it start without it.
     ffi: Ffi {
         symbols: ["ship_*"]
         common: Link { c_sources: ["ship_host.c"], include_dirs: ["."], c_flags: ["-std=c23", "-O2"] }
-        windows: Link { libs: ["SDL3"] }
+        windows: Link { libs: ["SDL3"], ld_flags: ["-Wl,/DELAYLOAD:SDL3.dll"] }
         linux: Link { libs: ["SDL3"], ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"] }
     }
 }

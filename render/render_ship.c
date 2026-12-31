@@ -22,6 +22,36 @@
 #include <unistd.h>
 #endif
 
+#ifdef SDL_PLATFORM_WINDOWS
+// ---- When SDL3.dll is missing ----
+
+// Windows loads it when the first of its functions is called, and asks here when that fails. Nothing of SDL works
+// in here. The names, numbers and first places are those of Microsoft's delayimp.h.
+typedef struct { DWORD size; const void *table; FARPROC *slot; const char *dll; } Late;
+typedef FARPROC(WINAPI *LateHook)(unsigned what, Late *late);
+
+static FARPROC WINAPI cannot_load(unsigned what, Late *late) {
+    enum { NO_LIBRARY = 3, NO_FUNCTION = 4 };
+    if (what != NO_LIBRARY && what != NO_FUNCTION) return NULL;
+    char text[600];
+    snprintf(text, sizeof text, what == NO_LIBRARY ? "%s is missing or damaged.\n\nIt has to be in the same folder as this program. Please unpack the whole folder again, and start the program from there."
+        : "This is not the right %s.\n\nPlease unpack the whole folder again, and start the program from there.", late->dll);
+    fprintf(stderr, "%s\n", text);
+    fflush(stderr);
+    // Nobody could close a window that a test or a script opens.
+    DWORD kind = GetFileType(GetStdHandle(STD_ERROR_HANDLE));
+    if (kind != FILE_TYPE_PIPE && kind != FILE_TYPE_DISK && !(GetErrorMode() & SEM_FAILCRITICALERRORS)) {
+        typedef int(WINAPI * Box)(HWND, LPCSTR, LPCSTR, UINT);
+        HMODULE m = LoadLibraryA("user32.dll");
+        union { FARPROC p; Box f; } box = { .p = m ? GetProcAddress(m, "MessageBoxA") : NULL };
+        if (box.p) box.f(NULL, text, "The program cannot start", MB_OK | MB_ICONERROR | MB_TASKMODAL);
+    }
+    ExitProcess(0xC0000135); // what Windows itself says when a DLL is missing
+}
+extern const LateHook __pfnDliFailureHook2;
+const LateHook __pfnDliFailureHook2 = cannot_load;
+#endif
+
 // ---- The locked file ----
 
 typedef struct { char *name; uint64_t at, size; } Packed;
