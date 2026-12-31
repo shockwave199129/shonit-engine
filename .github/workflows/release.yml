@@ -21,6 +21,8 @@ concurrency:
 env:
   VERSION: ${{ inputs.version }}
   SDL_AUDIO_DRIVER: dummy
+  # Without a graphics card, light that bounces takes longer than the usual 30 seconds.
+  BLOOD_TEST_TIMEOUT_MS: 240000
 
 jobs:
   check:

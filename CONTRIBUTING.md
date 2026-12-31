@@ -22,6 +22,9 @@ merges it. You do not need to be given access to anything: work in your own copy
    ```
    blood test
    ```
+
+   On Windows a few tests may end with `exit 53`: they run in an empty folder, where they do not find `SDL3.dll`. GitHub runs those for
+   you. When a test "timed out" on a slow computer, add `--timeout 240`.
 5. Commit, push to your fork, and open a pull request to `main`:
 
    ```

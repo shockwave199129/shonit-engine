@@ -16,6 +16,8 @@ concurrency:
 
 env:
   SDL_AUDIO_DRIVER: dummy
+  # Without a graphics card, light that bounces takes longer than the usual 30 seconds.
+  BLOOD_TEST_TIMEOUT_MS: 240000
 
 jobs:
   linux:
@@ -31,6 +33,7 @@ jobs:
       - name: Test
         run: xvfb-run -a -s "-screen 0 1280x800x24" blood test
       - name: Build the games and the editor
+        if: ${{ !cancelled() }}
         run: |
           for game in archer showroom crystal dungeon cube; do blood build $game.main --release -o $game; done
           blood build studio.main --release -o shonit-editor
@@ -58,6 +61,7 @@ jobs:
         shell: bash
         run: blood test
       - name: Build the games and the editor
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           for game in archer showroom crystal dungeon cube; do blood build $game.main --release -o $game.exe; done
