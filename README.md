@@ -46,7 +46,18 @@ blood build studio.main --release -o shonit-editor
 ```
 
 The script says what to install first. Ray tracing by the hardware needs a graphics card with a Vulkan driver.
-**macOS** is not supported yet.
+
+**On a Mac** with an Apple processor (M1 or newer) and macOS 15 or newer, install SDL once, then build in the same way:
+
+```
+brew install sdl3
+blood build archer.main --release -o archer
+blood build studio.main --release -o shonit-editor
+```
+
+This is new and has only been tried on GitHub's computers, so please
+[tell us how it goes](https://github.com/shockwave199129/shonit-engine/issues/14). Exporting games and ray tracing by the
+hardware do not work on a Mac yet.
 
 Then start one, such as `.\archer.exe`. `blood test` runs every test. To give a game to someone, export it:
 `.\editor.exe export archer`, or the button in Shonit Editor. [More about that](docs/exporting.md).
@@ -106,7 +117,7 @@ Help is welcome, from a typo to a new renderer. Fork the repository, make your c
 the owner reviews it and merges it into `main`. [How to do that](CONTRIBUTING.md).
 
 Good places to start: trying it on AMD and Intel graphics cards, or on Linux with a real card and sound; lamps that
-cast shadows; Bengali, Hindi or Arabic letters; a macOS version.
+cast shadows; Bengali, Hindi or Arabic letters; exporting games on a Mac.
 
 ## Licences
 

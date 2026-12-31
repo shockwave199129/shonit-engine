@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- The engine, its games and the editor run on Macs with Apple processors, drawn with Metal. Exporting on a Mac does not work yet
+
 ## 0.2.0
 
 **To play**, download a game for your system, unpack the whole folder, and start the program in it. Nothing else has to be installed.

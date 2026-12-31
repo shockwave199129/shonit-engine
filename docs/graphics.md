@@ -17,7 +17,7 @@ All of these are set on the scene in `draw`, and are off unless you turn them on
 Ray tracing covers sunlight and what shiny surfaces mirror. There are two ways to do the same work:
 
 - **In ordinary shaders.** This works on any graphics card that runs the engine.
-- **In the card's ray tracing hardware**, through DXR 1.1 on Windows and Vulkan ray queries on Linux. It
+- **In the card's ray tracing hardware**, through DXR 1.1 on Windows and Vulkan ray queries on Linux, but not on a Mac. It
   is meant for NVIDIA RTX, AMD RX 6000 and Intel Arc cards, and newer ones, on Windows 10 version 2004 or later.
 
 ### Ray tracing hardware in your own game
