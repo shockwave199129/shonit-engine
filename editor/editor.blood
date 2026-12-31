@@ -272,6 +272,7 @@ fn Editor.box_of(e: Editor, n: u64) -> (math.Vec3, math.Vec3) needs { render.Hos
         return (lo, hi)
     }
     if t.body is .Some(b) { return (v(b.at.x - b.size.x * 0.5, b.at.y, b.at.z - b.size.z * 0.5), v(b.at.x + b.size.x * 0.5, b.at.y + b.size.y, b.at.z + b.size.z * 0.5)) }
+    if t.wet is .Some(_) || t.water is .Some(_) || t.air is .Some(_) || t.cloth is .Some(_) { return (v(-0.5, 0.0, -0.5), v(0.5, 1.0, 0.5)) }
     (v(-0.35, 0.0, -0.35), v(0.35, 1.7, 0.35))
 }
 
@@ -332,6 +333,14 @@ fn Editor.look_at_picked(mut e: Editor) {
 
 // ---- Pointing at things ----
 
+/// Where a thing can be clicked. A wet area, water and what is in the air are large and clear, so only a small box in the middle of their
+/// floor counts.
+fn Editor.grip_box(e: Editor, n: u64) -> (math.Vec3, math.Vec3) {
+    let t = e.world.get(e.world.all()[n])
+    if (t.wet is .None && t.water is .None && t.air is .None) || t.parts.len() > 0 { return e.boxes[n] }
+    (v(-0.25 / t.size.x, 0.0, -0.25 / t.size.z), v(0.25 / t.size.x, 0.5 / t.size.y, 0.25 / t.size.z))
+}
+
 /// How far from `from` along `way` it is to the nearest thing that can be seen, and which one that is.
 fn Editor.hit(e: Editor, from: math.Vec3, way: math.Vec3) -> Option<(u64, f32)> needs { render.Host } {
     let best: Option<(u64, f32)> = .None
@@ -342,7 +351,7 @@ fn Editor.hit(e: Editor, from: math.Vec3, way: math.Vec3) -> Option<(u64, f32)> 
         let (at, q, s) = e.frame(n)
         let back = q.conjugate()
         let (o, d) = (over(back.mul_vec3(from.sub(at)), s), over(back.mul_vec3(way), s))
-        let (lo, hi) = e.boxes[n]
+        let (lo, hi) = e.grip_box(n)
         let .Some(near) = enter(o, d, lo, hi) else { continue }
         if near >= far { continue }
         let t = e.world.get(ids[n])
@@ -542,6 +551,25 @@ fn Editor.lamp_of(e: Editor, l: engine.Level, n: u64) -> Option<engine.LampLook>
     .None
 }
 
+/// How wet the box of a thing is, by itself or by its kind.
+fn Editor.wet_of(e: Editor, l: engine.Level, n: u64) -> Option<engine.Wetness> {
+    let t = l.things[n]
+    if t.wet is .Some(_) { return t.wet.clone() }
+    for k in e.kinds.things { if k.kind == t.kind { return k.wet.clone() } }
+    .None
+}
+
+/// The thing's own setting or that of its kind, for steam, water and cloth.
+fn Editor.extra(e: Editor, l: engine.Level, n: u64) -> engine.Thing {
+    let t = l.things[n].clone()
+    for k in e.kinds.things { if k.kind == t.kind {
+        if t.air is .None { t.air = k.air.clone() }
+        if t.water is .None { t.water = k.water.clone() }
+        if t.cloth is .None { t.cloth = k.cloth.clone() }
+    } }
+    move t
+}
+
 /// Whether a field holds words or a colour instead of a number.
 fn is_text(f: u64) -> bool { f == 10 || f == 14 || f == 23 }
 
@@ -559,7 +587,7 @@ fn Editor.feel(e: Editor, f: u64) -> (f32, f32) {
         12 => (0.05, 0.5)
         20 | 21 => (0.5, 1.0)
         24 | 25 => (0.005, 0.05)
-        15 | 16 => (0.005, 0.05)
+        15 | 16 | 17 | 18 | 30 | 31 | 32 | 33 => (0.005, 0.05)
         26 => (0.5, 1.0)
         3 | 7 | 8 | 9 | 13 => (0.5, if e.snap == 0 && f != 13 { 0.0 } else { 5.0 })
         _ => (0.02, e.step())
@@ -588,7 +616,7 @@ fn Editor.lamp_shadows(mut e: Editor) -> Did needs { render.Host } {
     .Changed
 }
 
-/// 0 to 2 place, 3 turn, 4 to 6 size, 7 to 9 lean, 10 the name, 11 to 16 its lamp, 20 to 26 the light of the level.
+/// 0 to 2 place, 3 turn, 4 to 6 size, 7 to 9 lean, 10 the name, 11 to 16 its lamp, 17 and 18 how wet it is, 30 to 33 steam, water and cloth, 20 to 26 the light of the level.
 fn Editor.fields(e: Editor) -> Vec<(u64, str)> {
     if e.shows_light() {
         if e.level.light is .None { return [] }
@@ -599,13 +627,31 @@ fn Editor.fields(e: Editor) -> Vec<(u64, str)> {
     if e.can_grow(e.picked[0]) { for f in [(4u64, "Wide"), (5, "High"), (6, "Deep")] { out.push((f.0, f.1.clone())) } }
     for f in [(7u64, "Tilt x"), (8, "Tilt y"), (9, "Tilt z"), (10, "Name")] { out.push((f.0, f.1.clone())) }
     if e.lamp_of(e.level, e.picked[0]) is .Some(_) { for f in [(11u64, "Lamp strength"), (12, "Lamp reach"), (13, "Cone (0 = round)"), (15, "Panel wide"), (16, "Panel deep"), (14, "Lamp colour  #")] { out.push((f.0, f.1.clone())) } }
+    if e.wet_of(e.level, e.picked[0]) is .Some(_) { for f in [(17u64, "Wet (0 to 1)"), (18, "Rain (0 to 1)")] { out.push((f.0, f.1.clone())) } }
+    let t = e.extra(e.level, e.picked[0])
+    if t.air is .Some(a) { out.push((30, "Amount of ${a.what}")) }
+    if t.water is .Some(_) { for f in [(31u64, "Clear (metres)"), (32, "Waves (0 to 1)")] { out.push((f.0, f.1.clone())) } }
+    if t.cloth is .Some(_) { out.push((33, "Wind (0 to 1)")) }
     move out
 }
 
 fn Editor.field(e: Editor, l: engine.Level, f: u64) -> f32 {
+    if f >= 30 {
+        let t = e.extra(l, e.picked[0])
+        return match f {
+            30 => match t.air { .Some(a) => a.amount, .None => 0.0 }
+            31 => match t.water { .Some(w) => w.clear, .None => 0.0 }
+            32 => match t.water { .Some(w) => w.waves, .None => 0.0 }
+            _ => match t.cloth { .Some(c) => c.wind, .None => 0.0 }
+        }
+    }
     if f >= 20 {
         let .Some(d) = l.light else { return 0.0 }
         return match f { 20 => d.sun_height, 21 => d.sun_turn, 22 => d.sun_power, 24 => d.sky_power, 25 => d.exposure, 26 => d.fog, _ => 0.0 }
+    }
+    if f == 17 || f == 18 {
+        let .Some(w) = e.wet_of(l, e.picked[0]) else { return 0.0 }
+        return if f == 17 { w.amount } else { w.rain }
     }
     if f >= 11 {
         let .Some(p) = e.lamp_of(l, e.picked[0]) else { return 0.0 }
@@ -626,6 +672,18 @@ fn Editor.field(e: Editor, l: engine.Level, f: u64) -> f32 {
 
 fn Editor.set_field(mut e: Editor, f: u64, to: f32) {
     if to.is_nan() || to.abs() > 9999.0 { return }
+    if f >= 30 {
+        let n = e.picked[0]
+        let t = e.extra(e.level, n)
+        if f == 30 { if t.air is .Some(old) { let a = old.clone(); a.amount = std.num.clamp<f32>(to, 0.0, 20.0); e.level.things[n].air = .Some(move a) } }
+        if f == 31 || f == 32 { if t.water is .Some(old) {
+            let w = old.clone()
+            if f == 31 { w.clear = std.num.clamp<f32>(to, 0.02, 100.0) } else { w.waves = std.num.clamp<f32>(to, 0.0, 1.0) }
+            e.level.things[n].water = .Some(move w)
+        } }
+        if f == 33 { if t.cloth is .Some(old) { let c = old.clone(); c.wind = std.num.clamp<f32>(to, 0.0, 1.0); e.level.things[n].cloth = .Some(move c) } }
+        return
+    }
     if f >= 20 {
         let .Some(d) = e.level.light.clone() else { return }
         match f {
@@ -641,6 +699,12 @@ fn Editor.set_field(mut e: Editor, f: u64, to: f32) {
         return
     }
     let n = e.picked[0]
+    if f == 17 || f == 18 {
+        let .Some(w) = e.wet_of(e.level, n) else { return }
+        if f == 17 { w.amount = std.num.clamp<f32>(to, 0.0, 1.0) } else { w.rain = std.num.clamp<f32>(to, 0.0, 1.0) }
+        e.level.things[n].wet = .Some(move w)
+        return
+    }
     if f >= 11 {
         let .Some(l) = e.lamp_of(e.level, n) else { return }
         match f {

@@ -115,6 +115,30 @@ its hall from those.
 A model in a folder called `own`, such as `games/mygame/models/own/robot.glb`, takes the place of `robot.glb`. Git leaves
 those folders out, so they are for models that you may use but not hand out. Exported games take them along instead of the usual ones.
 
+### Check your files
+
+In Shonit Editor: **Export a game**, **Check a game**. Or without a window:
+
+```
+.\editor.exe check mygame
+```
+
+It opens every model, picture and level of the game and says what is wrong before a player finds out:
+
+| It looks for | For example |
+|---|---|
+| Missing pictures | A `.gltf` whose pictures were not copied along |
+| Compression that the engine cannot read | Draco, Meshopt, WebP and KTX2 |
+| Animations | No name, the same name twice, damaged, only one pose, times that go backwards |
+| Pictures that are too large | More than 2048 pixels, or 4096 for a character. It also adds up what they take on the graphics card |
+| Materials | Fully metallic by mistake, which looks nearly black, or a picture without a UV map |
+| Things without a body | One can walk through them. That may be meant, so it is only a note |
+| Size and direction | Made in centimetres, lying down, feet not on the ground, or far beside its middle |
+| Levels | Kinds that do not exist, two things in the same place, things that are lost far away |
+
+"Wrong" has to be mended. "Look" may be as you want it. The command ends with 1 when something is wrong, so a script can stop there.
+Whether a model faces the right way cannot be known from its file: it should look along +z, which is towards you in Blender's front view.
+
 ## Entities
 
 Everything on an island is an entity made of the same components. A thing in a level file can have any
@@ -126,6 +150,10 @@ of them, and takes the rest from its kind in `things.json`:
 | `body` | `{"how": "solid", "size": [1, 1, 1]}` | `solid` to stand on, `mover` to fall and walk, `touch` to notice being touched |
 | `path` | `{"to": [6, 0.5, -10], "seconds": 3}` | Travels there and back, carrying whoever stands on it |
 | `lamp` | `{"color": "#ffb765", "strength": 5, "reach": 9}` | Shines, with shadows. [More](editor.md#the-light-of-a-level) |
+| `wet` | `{"amount": 0.6, "rain": 1}` | Makes everything in its box wet, with puddles. [More](editor.md#wet-areas) |
+| `air` | `{"what": "steam", "amount": 1}` | Steam, smoke, sparks, dust, drips or fire comes out of it. [More](graphics.md#steam-smoke-sparks-dust-drips-and-fire) |
+| `water` | `{"clear": 0.6, "waves": 0.4}` | Its box is full of water. [More](graphics.md#water) |
+| `cloth` | `{"pins": "top", "wind": 0.3}` | A cloth hangs in its box. [More](graphics.md#cloth) |
 | `spin` | `115` | Turns, in degrees a second |
 | `bob` | `0.08` | Floats up and down |
 | `name` | `"lift"` | Lets code find this one thing |

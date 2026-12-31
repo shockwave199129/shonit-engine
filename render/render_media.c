@@ -201,9 +201,15 @@ int64_t render_read_file(const uint8_t *path, size_t len, uint8_t *out, size_t c
     return (int64_t)size;
 }
 
+// The size of a PNG or JPG that `decode_picture` can read, without unpacking it.
+bool picture_size(const void *file, size_t size, int *w, int *h) {
+    int parts = 0;
+    return size <= INT32_MAX && stbi_info_from_memory(file, (int)size, w, h, &parts) && *w <= 16384 && *h <= 16384;
+}
+
 uint8_t *decode_picture(const void *file, size_t size, int most, int *w, int *h) {
     int parts = 0;
-    if (size > INT32_MAX || !stbi_info_from_memory(file, (int)size, w, h, &parts) || *w > 16384 || *h > 16384) {
+    if (!picture_size(file, size, w, h)) {
         SDL_SetError("it is not a PNG or JPG picture of up to 16384 pixels");
         return NULL;
     }

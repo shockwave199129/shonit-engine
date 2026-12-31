@@ -26,7 +26,10 @@ float3 evening(float3 c, float3 dir, float3 sun) {
 // angle, or -2 for a lamp that shines all round; and for a spotlight that is a flat panel, which way its width goes, as long
 // as half of it, and half its depth.
 #define LAMPS 16
-struct Lamps { float4 count; float4 at[LAMPS * 4]; };
+// After them come wet areas, up to 8: first how many there are and the time in seconds, then for each its middle and how wet it
+// is, and half its size and how much it rains there.
+#define WET 8
+struct Lamps { float4 count; float4 at[LAMPS * 4]; float4 wet[1 + WET * 2]; };
 
 // The haze that lamps light up between the eye and `far` metres along `dir`, for the open sky. In front of things,
 // lamps.hlsli knows more.

@@ -1,0 +1,129 @@
+/// What hangs or flies in the air of a place for a long time: steam, smoke, sparks, dust, drips and fire. The graphics card works out every
+/// speck, so there can be thousands. For a single puff at some moment, `Particles` is simpler.
+namespace render
+
+/// A place that such things come out of, in a `real` scene. Begin with one of the functions below.
+@derive(Copy)
+pub struct Air {
+    /// The middle of the box they start in, and its size.
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub size: math.Vec3 = math.Vec3 { x: 0.1, y: 0.1, z: 0.1 }
+    pub count: u64 = 100
+    /// 0 for soft puffs, 1 for streaks, 2 for flames, 3 for specks.
+    pub look: u32 = 0
+    /// Metres a second, and how much of that goes in any direction.
+    pub push: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub spread: f32 = 0.2
+    /// Metres a second gained upwards each second. Below 0 they fall.
+    pub rise: f32 = 0.0
+    pub drag: f32 = 1.0
+    pub seconds: f32 = 2.0
+    /// How large they are at the start and at the end, in metres.
+    pub from_size: f32 = 0.1
+    pub to_size: f32 = 0.4
+    /// How much longer a streak is for each metre a second.
+    pub stretch: f32 = 0.0
+    pub opacity: f32 = 0.5
+    pub color: u32 = 0xffffff
+    pub to_color: u32 = 0xffffff
+    /// How brightly they shine by themselves.
+    pub glow: f32 = 0.0
+    /// How much the lamps and the sky light them.
+    pub lit: f32 = 1.0
+    /// How much of the light from everywhere they show. Without it they are seen only where lamps shine.
+    pub ambient: f32 = 1.0
+    /// Seconds between bursts, or 0 for a steady stream.
+    pub burst: f32 = 0.0
+    /// How much they swirl.
+    pub swirl: f32 = 0.0
+    /// The floor: falling ones land on it, and soft ones fade out near it.
+    pub floor: f32 = -1000.0
+    /// Whether they cover what is behind, as smoke does, or only add light, as fire does.
+    pub covers: bool = true
+    /// Makes one place different from the next.
+    pub seed: f32 = 0.0
+}
+
+pub fn Air.steam() -> Air { Air { count: 110, push: math.Vec3.new(0.0, 2.1, 0.0), spread: 0.30, rise: 0.35, drag: 1.1, seconds: 2.6, from_size: 0.04, to_size: 0.60, opacity: 0.13, color: 0xe6ecef, to_color: 0xd6dde2, swirl: 0.05 } }
+pub fn Air.smoke() -> Air { Air { count: 110, push: math.Vec3.new(0.0, 0.85, 0.0), spread: 0.16, rise: 0.10, drag: 0.35, seconds: 5.5, from_size: 0.10, to_size: 0.90, opacity: 0.30, color: 0x2b2a2a, to_color: 0x5a5858, swirl: 0.16 } }
+pub fn Air.sparks() -> Air { Air { count: 34, look: 1, push: math.Vec3.new(0.0, 0.6, 0.0), spread: 3.6, rise: -9.0, drag: 0.5, seconds: 0.9, from_size: 0.009, to_size: 0.004, stretch: 0.022, opacity: 1.0, color: 0xffd9a0, to_color: 0xff7a26, glow: 9.0, lit: 0.0, burst: 2.6, covers: false } }
+pub fn Air.dust() -> Air { Air { count: 700, look: 3, push: math.Vec3.new(0.0, -0.015, 0.0), spread: 0.05, drag: 0.02, seconds: 11.0, from_size: 0.0034, to_size: 0.0034, opacity: 0.32, color: 0xfff4e0, to_color: 0xfff4e0, lit: 1.6, ambient: 0.05, swirl: 0.06, covers: false } }
+pub fn Air.drips() -> Air { Air { count: 5, look: 1, push: math.Vec3.ZERO, spread: 0.02, rise: -9.8, drag: 0.02, seconds: 1.0, from_size: 0.007, to_size: 0.007, stretch: 0.012, opacity: 0.6, color: 0xc2d2da, to_color: 0xc2d2da, lit: 1.3 } }
+pub fn Air.fire() -> Air { Air { count: 70, look: 2, push: math.Vec3.new(0.0, 0.75, 0.0), spread: 0.10, rise: 1.6, drag: 0.8, seconds: 1.05, from_size: 0.30, to_size: 0.13, opacity: 0.42, color: 0xff9a2e, to_color: 0xc41e06, glow: 1.5, lit: 0.0, swirl: 0.03, covers: false } }
+
+/// The names that a level file can use for `air`.
+pub fn Air.named(name: str) -> Option<Air> {
+    match name { "steam" => .Some(Air.steam()), "smoke" => .Some(Air.smoke()), "sparks" => .Some(Air.sparks()), "dust" => .Some(Air.dust()), "drips" => .Some(Air.drips()), "fire" => .Some(Air.fire()), _ => .None }
+}
+
+/// Adds a place that steam, sparks and so on come out of. Set the camera first: places far away are left out.
+pub fn Scene.air(mut s: Scene, a: Air) {
+    let far = a.at.sub(s.eye).length() - a.size.length() * 0.5
+    if a.count > 0 && far < 45.0 { s.airs.push(a) }
+}
+
+priv fn Scene.put_air(s: Scene, a: Air, mut out: Vec<f32>) {
+    let ahead = s.target.sub(s.eye).normalize_or_zero()
+    let side = ahead.cross(math.Vec3.new(0.0, 1.0, 0.0)).normalize_or_zero()
+    let up = side.cross(ahead)
+    let (c, d, sky) = (rgb(a.color), rgb(a.to_color), rgb(s.sky))
+    let k = a.ambient * std.num.clamp<f32>(s.sky_power, 0.0, 4.0) * 0.8
+    for v in [1.0f32, a.count.to_f32(), 0.0, 0.0
+        a.at.x, a.at.y, a.at.z, a.look.to_f32(), a.size.x * 0.5, a.size.y * 0.5, a.size.z * 0.5, s.time % 1000.0
+        a.push.x, a.push.y, a.push.z, a.spread, a.rise, a.drag, std.num.max<f32>(a.seconds, 0.05), a.seed
+        a.from_size, a.to_size, a.stretch, a.opacity, bend(c.r), bend(c.g), bend(c.b), a.glow, bend(d.r), bend(d.g), bend(d.b), a.burst
+        a.floor, a.lit, a.swirl, if a.covers { 1.0 } else { 0.0 }, bend(sky.r) * k, bend(sky.g) * k, bend(sky.b) * k, 0.0
+        side.x, side.y, side.z, if a.look == 0 { 0.7 } else if a.look == 2 { 0.9 } else { 0.0 }, up.x, up.y, up.z, 0.0] { out.push(v) }
+    for _ in 0..16 { out.push(0.0) }
+}
+
+/// From how a colour is shown to how much light it is.
+priv fn bend(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+
+/// What moves in water makes rings round itself.
+@derive(Copy)
+priv struct Mover { x: f32, z: f32, wide: f32, speed: f32 }
+
+/// Standing water, in a `real` scene. `at` is the middle of its surface.
+pub struct Pool {
+    pub at: math.Vec3
+    pub wide: f32
+    pub long: f32
+    pub deep: f32
+    pub color: u32 = 0x24423f
+    /// How many metres one can see through it.
+    pub clear: f32 = 1.2
+    /// From 0, a mirror, to 1, restless.
+    pub waves: f32 = 0.35
+    priv movers: Vec<Mover> = []
+}
+
+/// Water with the middle of its surface at `at`. Its colour and so on can be changed afterwards.
+pub fn Pool.new(at: math.Vec3, wide: f32, long: f32, deep: f32) -> Pool { Pool { at, wide, long, deep } }
+
+/// Something that wades there: where, how large it is, and how fast it goes. The first 8 count.
+pub fn Pool.stir(mut p: Pool, x: f32, z: f32, wide: f32, speed: f32) { if p.movers.len() < 8 { p.movers.push(Mover { x, z, wide, speed }) } }
+
+pub fn Scene.pool(mut s: Scene, move p: Pool) { if p.deep > 0.0 && p.wide > 0.0 && p.long > 0.0 { s.pools.push(move p) } }
+
+fn Scene.put_effects(s: Scene, mut out: Vec<f32>) {
+    // Water first, because steam rises over it, then the far ones before the near ones.
+    for p in s.pools {
+        let c = rgb(p.color)
+        for v in [2.0f32, 0.0, 0.0, 0.0, p.at.x, p.at.y, p.at.z, p.deep, p.wide * 0.5, p.long * 0.5, std.num.clamp<f32>(p.waves, 0.0, 1.0), s.time % 1000.0, c.r, c.g, c.b, p.clear, p.movers.len().to_f32(), 0.0, 0.0, 0.0] { out.push(v) }
+        for n in 0..8u64 {
+            if n < p.movers.len() {
+                let m = p.movers[n]
+                for v in [m.x, m.z, m.wide, std.num.clamp<f32>(m.speed, 0.0, 1.0)] { out.push(v) }
+            } else { for _ in 0..4 { out.push(0.0) } }
+        }
+        for _ in 0..12 { out.push(0.0) }
+    }
+    let order: Vec<(u64, u64)> = []
+    for n in 0..s.airs.len() {
+        let d = s.airs[n].at.sub(s.eye)
+        order.push((0x7fffffffu64 - d.dot(d).to_bits().to_u64(), n))
+    }
+    order.sort_unstable()
+    for (_, n) in order { s.put_air(s.airs[n], mut out) }
+}

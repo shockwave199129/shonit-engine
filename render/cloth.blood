@@ -1,0 +1,162 @@
+/// Cloth that hangs, swings in the wind and gives way to whoever walks through it: banners, tarpaulins, plastic sheets.
+namespace render
+
+priv const ACROSS: u64 = 12
+priv const DOWN: u64 = 14
+priv const EVERY: u64 = 195
+
+/// One cloth. Its points are kept as they are now and as they were a step ago.
+priv struct Sheet { id: engine.EntityId, now: Vec<math.Vec3>, was: Vec<math.Vec3>, held: Vec<bool>, wide: f32, high: f32, wind: f32, tint: u32, slot: u64 }
+
+/// All the cloth of a level: every thing with a "cloth" of its own gets one. Make it while loading, step it 60 times a second and draw it.
+pub struct Cloths { priv sheets: Vec<Sheet> = [], priv meshes: Vec<MeshId> = [], priv texture: TextureId, priv time: f32 = 0.0 }
+
+/// `most` is how many can hang in a level at once.
+pub fn Cloths.new(mut a: Assets, most: u64) -> Cloths {
+    // A fine weave, with a hem and some dirt.
+    let t = a.image(Image.paint(128, 128, { (x: u64, y: u64) -> u32 =>
+        let n = hills(x.to_f32() / 20.0, y.to_f32() / 20.0, 77) * 0.45 + 0.55
+        let thread = if (x + y) % 2 == 0 { 1.0f32 } else { 0.9 }
+        let hem = if x < 4 || y < 4 || x > 123 || y > 123 { 0.72f32 } else { 1.0 }
+        let v = (std.num.clamp<f32>(n * thread * hem, 0.0, 1.0) * 255.0).to_u32()
+        v << 16u32 | v << 8u32 | v
+    }))
+    a.finish(t, 0.0, 0.85)
+    a.ways.push((t.n, 2))
+    let meshes: Vec<MeshId> = []
+    for _ in 0..most {
+        let m = MeshData { vertices: Vec.filled<f32>(EVERY * 11, 0.0f32), indices: [] }
+        for j in 0..DOWN { for i in 0..ACROSS {
+            let p = (j * (ACROSS + 1) + i).to_u32()
+            let q = p + ACROSS.to_u32() + 1
+            for v in [p, q, p + 1, p + 1, q, q + 1] { m.indices.push(v) }
+        } }
+        let id = a.mesh(move m)
+        a.softs.push((id.n, EVERY.to_i32()))
+        meshes.push(id)
+    }
+    Cloths { meshes: move meshes, texture: t }
+}
+
+pub fn Cloths.count(c: Cloths) -> u64 { c.sheets.len() }
+
+/// Where a point of a cloth is: `x` from 0 to 1 across and `y` from 0 to 1 down. For things that hang on it, and for tests.
+pub fn Cloths.point(c: Cloths, n: u64, x: f32, y: f32) -> math.Vec3 {
+    c.sheets[n].now[(std.num.clamp<f32>(y, 0.0, 1.0) * DOWN.to_f32() + 0.5).to_u64() * (ACROSS + 1) + (std.num.clamp<f32>(x, 0.0, 1.0) * ACROSS.to_f32() + 0.5).to_u64()]
+}
+
+priv fn hang(id: engine.EntityId, e: engine.Entity, c: engine.ClothLook, slot: u64) -> Sheet {
+    let now: Vec<math.Vec3> = Vec.with_capacity<math.Vec3>(EVERY)
+    let held: Vec<bool> = Vec.with_capacity<bool>(EVERY)
+    let q = e.facing()
+    for j in 0..=DOWN { for i in 0..=ACROSS {
+        let (x, y) = (i.to_f32() / ACROSS.to_f32(), j.to_f32() / DOWN.to_f32())
+        now.push(e.pos.add(q.mul_vec3(math.Vec3.new((x - 0.5) * e.size.x, (1.0 - y) * e.size.y, std.f32.sin(x * 19.0) * 0.05 * (0.4 + y)))))
+        held.push(match c.pins {
+            "corners" => j == 0 && (i == 0 || i == ACROSS)
+            "side" => i == 0
+            "rings" => j == 0 && i % 3 == 0
+            _ => j == 0
+        })
+    } }
+    Sheet { id, was: now.clone(), now: move now, held: move held, wide: e.size.x, high: e.size.y, wind: c.wind, tint: engine.color_number(c.color) ?? 0x8a8f94u32, slot }
+}
+
+/// Moves all of it on by one step. Whatever has a body and moves pushes it aside.
+pub fn Cloths.step(mut c: Cloths, w: engine.World) {
+    c.time += engine.STEP
+    let kept: Vec<Sheet> = []
+    let used: Vec<u64> = []
+    for s in c.sheets { if w.alive(s.id) { used.push(s.slot); kept.push(s.clone()) } }
+    // Things that push, as a ball low and one high.
+    let balls: Vec<(math.Vec3, f32)> = []
+    for id in w.all() {
+        let e = w.get(id)
+        if e.cloth is .Some(look) {
+            let known = false
+            for s in kept { if s.id == id { known = true } }
+            if !known {
+                let slot: u64 = 0
+                while used.contains(slot) { slot += 1 }
+                if slot < c.meshes.len() {
+                    used.push(slot)
+                    kept.push(hang(id, e, look, slot))
+                }
+            }
+        }
+        if e.body is .Some(b) { if b.how == .Mover || b.how == .Loose {
+            let r = std.num.max<f32>(b.size.x * e.size.x, b.size.z * e.size.z) * 0.5 + 0.06
+            let high = b.size.y * e.size.y
+            for n in 0..std.num.clamp<u64>((high / r).to_u64(), 1, 5) { balls.push((e.pos.add(math.Vec3.new(0.0, r + n.to_f32() * r, 0.0)), r)) }
+        } }
+    }
+    for n in 0..kept.len() { swing(mut kept[n], balls, c.time) }
+    c.sheets = move kept
+}
+
+priv fn swing(mut s: Sheet, balls: Vec<(math.Vec3, f32)>, time: f32) {
+    let row = ACROSS + 1
+    let middle = s.now[EVERY / 2]
+    let near: Vec<(math.Vec3, f32)> = []
+    for (at, r) in balls { if at.sub(middle).length() < r + s.high + s.wide { near.push((at, r)) } }
+    for n in 0..EVERY {
+        if s.held[n] { continue }
+        let p = s.now[n]
+        // Gusts that roam over it.
+        let gust = std.f32.sin(time * 1.3 + p.x * 0.8 + p.z * 0.6) + std.f32.sin(time * 3.1 + p.x * 2.1 - p.y * 1.7) * 0.5
+        let push = math.Vec3.new(gust * 0.5, 0.15 * std.f32.sin(time * 2.2 + p.x * 3.0), 0.8 + gust).scale(s.wind * 2.4)
+        let v = p.sub(s.was[n]).scale(0.985)
+        s.was[n] = p
+        s.now[n] = p.add(v).add(math.Vec3.new(push.x, push.y - 9.8, push.z).scale(engine.STEP * engine.STEP))
+    }
+    // A little wider than the place it hangs in, so that it falls in folds.
+    let (wide, high) = (s.wide * 1.10 / ACROSS.to_f32(), s.high / DOWN.to_f32())
+    let slant = std.f32.sqrt(wide * wide + high * high)
+    for _ in 0..9 {
+        for j in 0..=DOWN { for i in 0..=ACROSS {
+            let n = j * row + i
+            if i < ACROSS { pull(mut s, n, n + 1, wide) }
+            if j < DOWN { pull(mut s, n, n + row, high) }
+            if i < ACROSS && j < DOWN {
+                pull(mut s, n, n + row + 1, slant)
+                pull(mut s, n + 1, n + row, slant)
+            }
+        } }
+        for (at, r) in near { for n in 0..EVERY {
+            let d = s.now[n].sub(at)
+            let far = d.length()
+            if far < r && far > 0.0001 && !s.held[n] { s.now[n] = at.add(d.scale(r / far)) }
+        } }
+    }
+}
+
+/// Brings two points back to how far apart they should be.
+priv fn pull(mut s: Sheet, a: u64, b: u64, long: f32) {
+    let d = s.now[b].sub(s.now[a])
+    let far = d.length()
+    if far < 0.00001 || (s.held[a] && s.held[b]) { return }
+    let k = d.scale((far - long) / far)
+    if s.held[a] { s.now[b] = s.now[b].sub(k) } else if s.held[b] { s.now[a] = s.now[a].add(k) } else {
+        s.now[a] = s.now[a].add(k.scale(0.5))
+        s.now[b] = s.now[b].sub(k.scale(0.5))
+    }
+}
+
+pub fn Scene.draw_cloths(mut s: Scene, c: Cloths) {
+    let row = ACROSS + 1
+    for sheet in c.sheets {
+        // Far ones need no care.
+        let out: Vec<f32> = Vec.with_capacity<f32>(EVERY * 11)
+        for j in 0..=DOWN { for i in 0..=ACROSS {
+            let n = j * row + i
+            let p = sheet.now[n]
+            let (l, r) = (sheet.now[if i > 0 { n - 1 } else { n }], sheet.now[if i < ACROSS { n + 1 } else { n }])
+            let (u, d) = (sheet.now[if j > 0 { n - row } else { n }], sheet.now[if j < DOWN { n + row } else { n }])
+            let side = r.sub(l).cross(u.sub(d)).normalize_or_zero()
+            for v in [p.x, p.y, p.z, side.x, side.y, side.z, i.to_f32() / ACROSS.to_f32(), j.to_f32() / DOWN.to_f32(), 1.0, 1.0, 1.0] { out.push(v) }
+        } }
+        let m = c.meshes[sheet.slot]
+        s.shaped.push((m.n, move out))
+        s.draw(m, c.texture, math.Mat4.IDENTITY, sheet.tint)
+    }
+}

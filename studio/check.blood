@@ -1,0 +1,162 @@
+/// Looks through all files of a game for what would go wrong later, or look wrong: `editor.exe check mygame`, or "Check a game"
+/// in the window.
+namespace studio
+
+/// One file and what there is to say about it. See `render.check_file` for how the lines begin.
+pub struct Checked { pub file: str, pub lines: Vec<str> }
+
+/// Everything in `games/id`, with the files that need something first.
+pub fn check_game(id: str) -> Vec<Checked> needs { render.Host, ship.Files } {
+    let home = "games/$id"
+    let out: Vec<Checked> = []
+    let kinds: Option<engine.Level> = .None
+    let files = ship.list(home)
+    for file in files {
+        if file != "things.json" { continue }
+        let lines: Vec<str> = []
+        kinds = read("$home/$file", mut lines)
+        if kinds is .Some(k) { check_kinds(k, mut lines) }
+        out.push(Checked { file: file.clone(), lines: move lines })
+    }
+    for file in files {
+        let low = file.lower()
+        if low.ends_with(".glb") || low.ends_with(".gltf") || low.ends_with(".png") || low.ends_with(".jpg") {
+            out.push(Checked { file: file.clone(), lines: render.check_file("$home/$file") })
+        } else if file.starts_with("levels/") && low.ends_with(".json") {
+            let lines: Vec<str> = []
+            if read("$home/$file", mut lines) is .Some(l) { check_level(l, kinds, mut lines) }
+            out.push(Checked { file: file.clone(), lines: move lines })
+        }
+    }
+    // What is wrong comes first, and what is only a fact last.
+    let sorted: Vec<Checked> = []
+    for mark in ["!", "?", "-"] { for c in out { if worst(c) == mark { sorted.push(Checked { file: c.file.clone(), lines: c.lines.clone() }) } } }
+    move sorted
+}
+
+/// The gravest mark in a file.
+fn worst(c: Checked) -> str {
+    for mark in ["!", "?"] { for l in c.lines { if l.starts_with(mark) { return mark.clone() } } }
+    "-"
+}
+
+/// How many lines begin with a mark.
+pub fn count_marks(all: [Checked], mark: str) -> u64 {
+    let n: u64 = 0
+    for c in all { for l in c.lines { if l.starts_with(mark) { n += 1 } } }
+    n
+}
+
+fn read(file: str, mut lines: Vec<str>) -> Option<engine.Level> needs { render.Host } {
+    let texts = render.read_texts([file.clone()]) catch { render.Failed { .. } => [] }
+    if texts.len() == 0 {
+        lines.push("! It cannot be read")
+        return .None
+    }
+    { .Some(engine.Level.parse(texts[0])?) } catch { engine.BadLevel { why } => {
+        lines.push("! ${why.replace("\n", " ")}")
+        .None
+    } }
+}
+
+/// What is said once for each kind of thing.
+fn check_kinds(k: engine.Level, mut lines: Vec<str>) {
+    let through: Vec<str> = []
+    for n in 0..k.things.len() {
+        let t = k.things[n]
+        for m in 0..n { if k.things[m].kind == t.kind { lines.push("! There are two kinds called \"${t.kind}\". Only the first counts") } }
+        if t.body is .None && t.look.len() > 0 { through.push(t.kind.clone()) }
+        if t.body is .Some(b) {
+            for s in b.size { if s <= 0.0 { lines.push("! The \"body\" of \"${t.kind}\" has a size of 0, so nothing can touch it") } }
+        }
+    }
+    lines.push("- Kinds of things: ${k.things.len()}")
+    if through.len() > 0 { lines.push("- One can walk through these, because they have no \"body\": ${std.text.join(through, ", ")}") }
+}
+
+fn check_level(l: engine.Level, kinds: Option<engine.Level>, mut lines: Vec<str>) {
+    let unknown: Vec<str> = []
+    let lost: u64 = 0
+    for t in l.things {
+        let known = t.look.len() > 0 || t.body is .Some(_)
+        if kinds is .Some(k) { for other in k.things { if other.kind == t.kind { known = true } } }
+        if !known && !unknown.contains(t.kind) { unknown.push(t.kind.clone()) }
+        if t.at.len() == 3 { if t.at[1] < -50.0 || t.at[0].abs() > 5000.0 || t.at[2].abs() > 5000.0 { lost += 1 } }
+        for s in t.size { if s == 0.0 { lines.push("? A \"${t.kind}\" at ${place(t)} has a size of 0, so it cannot be seen") } }
+    }
+    for n in 0..l.things.len() {
+        let t = l.things[n]
+        if t.look.len() > 0 || t.name.len() > 0 { continue }
+        for m in 0..n {
+            let o = l.things[m]
+            if o.kind == t.kind && o.name.len() == 0 && place(o) == place(t) && o.turn == t.turn && same(o.size, t.size) {
+                lines.push("? There are two of \"${t.kind}\" in the same place, at ${place(t)}")
+                break
+            }
+        }
+    }
+    if unknown.len() > 0 { lines.push("? These are not in things.json, so they have no look and no body unless the game gives them one: ${std.text.join(unknown, ", ")}") }
+    if lost > 0 { lines.push("? $lost things are very far away from everything else") }
+    let lamps: u64 = 0
+    for t in l.things {
+        let has = t.lamp is .Some(_)
+        if kinds is .Some(k) { for other in k.things { if other.kind == t.kind && other.lamp is .Some(_) { has = true } } }
+        if has { lamps += 1 }
+    }
+    lines.push("- Things: ${l.things.len()}, of which $lamps are lamps${if lamps > 16 { ". The 16 nearest shine at any time" } else { "" }}")
+}
+
+fn place(t: engine.Thing) -> str { if t.at.len() == 3 { "${t.at[0]}, ${t.at[1]}, ${t.at[2]}" } else { "0, 0, 0" } }
+
+fn same(a: Vec<f32>, b: Vec<f32>) -> bool {
+    if a.len() != b.len() { return false }
+    for n in 0..a.len() { if a[n] != b[n] { return false } }
+    true
+}
+
+/// The result in one line.
+pub fn in_short(all: [Checked]) -> str {
+    let (bad, look) = (count_marks(all, "!"), count_marks(all, "?"))
+    if all.len() == 0 { return "It has no models, pictures or levels to check" }
+    if bad + look == 0 { return "Files checked: ${all.len()}. Everything is fine" }
+    "Files checked: ${all.len()}. Wrong: $bad. Worth a look: $look"
+}
+
+/// "editor.exe check mygame" does it without a window. It ends with 1 when something is wrong, for scripts.
+fn check_here(name: str) -> u8 needs { render.Host, ship.Files, std.sys.Stdio } {
+    let known = false
+    for g in own_games() { if g.id == name { known = true } }
+    for (game, _) in GAMES { if game == name { known = true } }
+    if !known {
+        let _ = std.sys.Stdio.write_out("${no_game(name, own_games().view_of())}\n") ?? ()
+        return 2
+    }
+    let all = check_game(name)
+    for c in all {
+        let _ = std.sys.Stdio.write_out("${c.file}\n") ?? ()
+        for l in c.lines { let _ = std.sys.Stdio.write_out("  $l\n") ?? () }
+    }
+    let _ = std.sys.Stdio.write_out("${in_short(all.view_of())}\n") ?? ()
+    if count_marks(all.view_of(), "!") > 0 { 1 } else { 0 }
+}
+
+/// The page with the result.
+fn show_checked(title: str, all: [Checked], first: u64, mut f: render.Scene) {
+    let (white, grey, red, yellow) = (render.rgb(0xffffff), render.rgb(0xa9bcc8), render.rgb(0xffb4a8), render.rgb(0xffe0a0))
+    f.text(title, 24.0, 28.0, 28.0, white)
+    f.text(in_short(all), 24.0, 66.0, 15.0, grey)
+    let y = 98.0f32
+    for n in first..all.len() {
+        if y > f.h - 110.0 { break }
+        f.text(all[n].file, 24.0, y, 15.0, white)
+        y += 22.0
+        for l in all[n].lines {
+            if y > f.h - 84.0 { break }
+            let words = l[2..l.len()].clone()
+            f.text(if l.starts_with("!") { "Wrong" } else if l.starts_with("?") { "Look" } else { "" }, 36.0, y, 13.0, if l.starts_with("!") { red } else { yellow })
+            y = lines(mut f, words, 88.0, y, 13.0, f.w - 118.0, if l.starts_with("!") { red } else if l.starts_with("?") { yellow } else { grey })
+        }
+        y += 10.0
+    }
+    if all.len() > 1 { f.text("Wheel or arrows: further down", f.w - 24.0 - render.text_width("Wheel or arrows: further down", 12.0), f.h - 78.0, 12.0, grey) }
+}

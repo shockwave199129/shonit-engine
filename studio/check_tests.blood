@@ -1,0 +1,25 @@
+/// Looking through a game's files.
+namespace studio.tests
+
+test "the examples have nothing wrong with them" {
+    provide { render.Host, ship.Files } {
+        for game in ["archer", "crystal", "showroom", "ai_lab"] {
+            let all = studio.check_game(game)
+            assert all.len() > 1
+            for c in all { for l in c.lines { if l.starts_with("!") { assert "${c.file}: $l" == "" } } }
+        }
+        assert studio.check_game("there is no such game").len() == 0
+    }
+}
+
+test "a level with mistakes is found out" {
+    let kinds = { engine.Level.parse("{\"things\": [{\"kind\": \"tree\", \"look\": [{\"mesh\": \"box\"}]}, {\"kind\": \"wall\", \"look\": [{\"mesh\": \"box\"}], \"body\": {\"how\": \"solid\", \"size\": [1, 0, 1]}}]}")? } catch { engine.BadLevel { .. } => { assert false; return } }
+    let said: Vec<str> = []
+    studio.check_kinds(kinds, mut said)
+    assert std.text.join(said, "|").contains("One can walk through these, because they have no \"body\": tree") && said[0].contains("size of 0")
+    let level = { engine.Level.parse("{\"things\": [{\"kind\": \"tree\", \"at\": [1, 0, 2]}, {\"kind\": \"tree\", \"at\": [1, 0, 2]}, {\"kind\": \"ghost\", \"at\": [0, -90, 0]}, {\"kind\": \"wall\", \"at\": [4, 0, 0], \"size\": [1, 0, 1]}]}")? } catch { engine.BadLevel { .. } => { assert false; return } }
+    let found: Vec<str> = []
+    studio.check_level(level, .Some(kinds), mut found)
+    let all = std.text.join(found, "|")
+    for want in ["two of \"tree\" in the same place", "not in things.json", "ghost", "very far away", "\"wall\" at 4.0, 0.0, 0.0 has a size of 0"] { if !all.contains(want) { assert all == want } }
+}

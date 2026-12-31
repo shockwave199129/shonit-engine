@@ -1,0 +1,202 @@
+/// Marks on walls and floors: rust, cracks, leaks, soot and signs. They are thin pictures with see-through parts that lie on a surface and
+/// take its light. The pictures are made here, so no files are needed.
+namespace render
+
+/// The names of the marks that `Library.marks` knows, as textures for the mesh "mark".
+pub const MARKS: [str; 15] = ["mark rust", "mark rust 2", "mark streaks", "mark crack", "mark leak", "mark grime", "mark soot", "mark scratches", "mark moss", "mark stripes", "mark warning", "mark power", "mark arrow", "mark water", "mark frame"]
+
+priv const SIDE: u64 = 256
+
+priv fn hash(x: i64, y: i64, seed: u64) -> f32 {
+    let v = ((x + 4096).to_u64() * 374761393u64 + (y + 4096).to_u64() * 668265263u64 + seed * 2246822519u64) & 0xffffffffu64
+    let v = (v ^ v >> 13u64) * 1274126177u64 & 0xffffffffu64
+    ((v ^ v >> 16u64) & 0xffffu64).to_f32() / 65535.0
+}
+
+priv fn soft(k: f32) -> f32 { let k = std.num.clamp<f32>(k, 0.0, 1.0); k * k * (3.0 - 2.0 * k) }
+
+/// 0 below `a`, 1 above `b`, and soft in between.
+priv fn rise(a: f32, b: f32, v: f32) -> f32 { soft((v - a) / (b - a)) }
+
+priv fn hill(x: f32, y: f32, seed: u64) -> f32 {
+    let (fx, fy) = (std.f32.floor(x), std.f32.floor(y))
+    let (i, j) = (fx.to_i64(), fy.to_i64())
+    let (u, v) = (soft(x - fx), soft(y - fy))
+    let a = hash(i, j, seed) + (hash(i + 1, j, seed) - hash(i, j, seed)) * u
+    let b = hash(i, j + 1, seed) + (hash(i + 1, j + 1, seed) - hash(i, j + 1, seed)) * u
+    a + (b - a) * v
+}
+
+/// Hills with smaller hills on them, from 0 to 1.
+fn hills(x: f32, y: f32, seed: u64) -> f32 {
+    let (sum, strong, fine) = (0.0f32, 0.5f32, 1.0f32)
+    for k in 0..5u64 {
+        sum += hill(x * fine, y * fine, seed + k * 13) * strong
+        strong *= 0.5
+        fine *= 2.07
+    }
+    sum / 0.97
+}
+
+priv fn mix(a: math.Vec3, b: math.Vec3, k: f32) -> math.Vec3 { a.add(b.sub(a).scale(std.num.clamp<f32>(k, 0.0, 1.0))) }
+
+priv fn paint_of(hex: u32) -> math.Vec3 { let c = rgb(hex); math.Vec3.new(c.r, c.g, c.b) }
+
+/// How far a point is from a line.
+priv fn off(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay)
+    let t = std.num.clamp<f32>(((px - ax) * dx + (py - ay) * dy) / std.num.max<f32>(dx * dx + dy * dy, 0.00001), 0.0, 1.0)
+    let (qx, qy) = (px - ax - dx * t, py - ay - dy * t)
+    std.f32.sqrt(qx * qx + qy * qy)
+}
+
+/// A crack as a list of lines, with branches.
+priv fn crack_lines(seed: u64) -> Vec<(f32, f32, f32, f32, f32)> {
+    let r = engine.Rng.new(seed)
+    let out: Vec<(f32, f32, f32, f32, f32)> = []
+    let ends: Vec<(f32, f32, f32, f32, u64)> = [(0.5f32, 0.5f32, 0.7f32, 0.011f32, 14u64), (0.5, 0.5, 3.6, 0.011, 13), (0.5, 0.5, 5.2, 0.007, 8)]
+    while ends.len() > 0 {
+        let (x, y, turn, wide, left) = ends[ends.len() - 1]
+        ends.truncate(ends.len() - 1)
+        if left == 0 || x < 0.03 || x > 0.97 || y < 0.03 || y > 0.97 { continue }
+        let turn = turn + r.range(-0.55, 0.55)
+        let long = r.range(0.025, 0.06)
+        let (s, c) = std.f32.sin_cos(turn)
+        let (nx, ny) = (x + c * long, y + s * long)
+        out.push((x, y, nx, ny, wide))
+        ends.push((nx, ny, turn, wide * 0.90, left - 1))
+        if r.range(0.0, 1.0) < 0.24 { ends.push((nx, ny, turn + (if r.range(0.0, 1.0) < 0.5 { 0.9f32 } else { -0.9 }), wide * 0.6, left / 2)) }
+    }
+    move out
+}
+
+/// One mark, 256 pixels each way. An unknown name gives an empty picture.
+pub fn Image.mark(name: str) -> Image {
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(SIDE * SIDE * 4)
+    let cracks = if name == "mark crack" { crack_lines(11) } else { [] }
+    for j in 0..SIDE { for i in 0..SIDE {
+        // x to the right and y upwards, both from 0 to 1.
+        let (x, y) = ((i.to_f32() + 0.5) / 256.0, 1.0 - (j.to_f32() + 0.5) / 256.0)
+        let rim = std.num.min<f32>(std.num.min<f32>(x, 1.0 - x), std.num.min<f32>(y, 1.0 - y))
+        let n = hills(x * 5.0, y * 5.0, 3)
+        let fine = hills(x * 23.0, y * 23.0, 9)
+        let edge = rise(0.0, 0.22, rim)
+        // Paint on a wall comes off in flakes.
+        let flakes = 1.0 - rise(0.60, 0.66, hills(x * 9.0, y * 9.0, 21) * 0.75 + fine * 0.25)
+        let c = math.Vec3.ZERO
+        let a: f32 = 0.0
+        match name {
+            "mark rust" | "mark rust 2" => {
+                // A large patch and crumbs round it, or many small ones.
+                let one = name == "mark rust"
+                let (dx, dy) = (x - 0.5, y - 0.5)
+                let shape = hills(x * (if one { 4.0f32 } else { 9.0 }) + 5.0, y * (if one { 4.0f32 } else { 6.0 }), if one { 41 } else { 57 })
+                a = rise(0.50, 0.60, shape * 0.62 + fine * 0.24 + (if one { 0.36f32 } else { 0.24 }) - std.f32.sqrt(dx * dx + dy * dy) * (if one { 0.62f32 } else { 0.42 })) * rise(0.0, 0.10, rim)
+                c = mix(paint_of(0x5a2a14), paint_of(0xb0602a), fine * 1.3 - 0.2)
+                c = mix(c, paint_of(0x2c1710), rise(0.6, 0.85, hills(x * 11.0, y * 11.0, 31)))
+            }
+            "mark streaks" => {
+                // It runs down from the top.
+                let line = hills(x * 26.0, y * 0.8, 5) * 0.65 + hills(x * 60.0, y * 1.7, 6) * 0.35
+                let long = hills(x * 14.0, 0.5, 8)
+                a = rise(0.42, 0.75, line) * rise(1.05 - long * 1.25, 1.25 - long * 1.1, y) * rise(0.0, 0.12, std.num.min<f32>(x, 1.0 - x)) * rise(0.0, 0.03, 1.0 - y) * 0.85
+                c = mix(paint_of(0x7a3c1a), paint_of(0x33190e), line)
+            }
+            "mark crack" => {
+                let near: f32 = 99.0
+                for (ax, ay, bx, by, wide) in cracks { near = std.num.min<f32>(near, off(x + (fine - 0.5) * 0.012, y + (n - 0.5) * 0.012, ax, ay, bx, by) / wide) }
+                let dark = 1.0 - rise(0.35, 0.75, near)
+                // A pale edge where the plaster broke away.
+                let pale = (1.0 - rise(1.0, 2.8, near)) * (1.0 - dark)
+                a = std.num.max<f32>(dark * 0.96, pale * 0.38)
+                c = if dark > pale * 0.38 { paint_of(0x0b0c0d) } else { paint_of(0xa3a7a6) }
+            }
+            "mark leak" => {
+                let line = hills(x * 11.0, y * 0.9, 15) * 0.6 + n * 0.4
+                let wide = 0.17 + 0.16 * (1.0 - y) + (n - 0.5) * 0.16
+                a = (1.0 - rise(wide * 0.55, wide, (x - 0.5).abs())) * rise(0.0, 0.10, y) * rise(0.0, 0.04, 1.0 - y) * (0.42 + 0.45 * rise(0.35, 0.65, line))
+                c = mix(paint_of(0x14181a), paint_of(0x3b3a2c), line)
+            }
+            "mark grime" => {
+                // Dirt that gathers above the floor.
+                a = (1.0 - rise(0.10, 0.95, y + (n - 0.5) * 0.7)) * rise(0.0, 0.12, std.num.min<f32>(x, 1.0 - x)) * (0.55 + fine * 0.45) * 0.85
+                c = mix(paint_of(0x17150f), paint_of(0x3a3222), fine)
+            }
+            "mark soot" => {
+                let (dx, dy) = (x - 0.5, y - 0.38)
+                let r = std.f32.sqrt(dx * dx * (1.6 - y * 0.7) + dy * dy * (if dy > 0.0 { 0.55f32 } else { 2.2 })) + (n - 0.5) * 0.18
+                a = (1.0 - rise(0.10, 0.44, r)) * rise(0.0, 0.06, rim) * 0.95
+                c = paint_of(0x060606)
+            }
+            "mark scratches" => {
+                for k in 0..11u64 {
+                    let (h1, h2, h3) = (hash(k.to_i64(), 1, 5), hash(k.to_i64(), 2, 5), hash(k.to_i64(), 3, 5))
+                    let (ax, ay) = (0.08 + h1 * 0.5, 0.15 + h2 * 0.7)
+                    let d = off(x, y + (n - 0.5) * 0.02, ax, ay, ax + 0.2 + h3 * 0.35, ay + (h1 - 0.5) * 0.12)
+                    a = std.num.max<f32>(a, (1.0 - rise(0.001, 0.005, d)) * (0.5 + 0.5 * rise(0.3, 0.6, fine)))
+                }
+                c = paint_of(0xb4babd)
+            }
+            "mark moss" => {
+                a = rise(0.52, 0.62, n * 0.7 + fine * 0.3 + edge * 0.25 - 0.14) * edge * 0.95
+                c = mix(paint_of(0x26331a), paint_of(0x5a6b34), fine * 1.4 - 0.2)
+            }
+            "mark stripes" => {
+                let k = (x * 8.0 + y * 2.0) % 1.0
+                c = if k < 0.5 { paint_of(0xd9a021) } else { paint_of(0x16171a) }
+                a = flakes * rise(0.0, 0.01, rim) * 0.95
+            }
+            "mark warning" | "mark power" => {
+                // A triangle with a mark in it.
+                let (px, py) = (x - 0.5, y - 0.40)
+                let d = std.num.max<f32>(px.abs() * 0.866 + py * 0.5, 0.0 - py)
+                let black = if name == "mark warning" {
+                    let bar = off(px, py, 0.0, 0.02, 0.0, 0.17) < 0.032 + (py - 0.02) * 0.07
+                    bar || off(px, py, 0.0, -0.085, 0.0, -0.085) < 0.036
+                } else {
+                    off(px, py, 0.05, 0.19, -0.035, 0.045) < 0.024 || off(px, py, -0.035, 0.045, 0.035, 0.03) < 0.022 || off(px, py, 0.035, 0.03, -0.035, -0.12) < 0.019
+                }
+                a = (1.0 - rise(0.245, 0.252, d)) * flakes
+                c = if d > 0.208 || black { paint_of(0x141518) } else { paint_of(0xe0ab24) }
+            }
+            "mark arrow" => {
+                let shaft = x > 0.08 && x < 0.62 && (y - 0.5).abs() < 0.10
+                let head = x >= 0.56 && (y - 0.5).abs() < (0.94 - x) * 0.80
+                a = if shaft || head { flakes * 0.92 } else { 0.0 }
+                c = paint_of(0xd8d6cc)
+            }
+            "mark water" => {
+                // The line that high water left behind.
+                let line = y + (n - 0.5) * 0.10
+                a = rise(0.0, 0.10, std.num.min<f32>(x, 1.0 - x)) * std.num.max<f32>((1.0 - rise(0.62, 0.70, line)) * (0.30 + fine * 0.35), (1.0 - rise(0.0, 0.035, (line - 0.68).abs())) * 0.8)
+                c = mix(paint_of(0x2d2a1c), paint_of(0x59543c), fine)
+            }
+            "mark frame" => {
+                a = (if rim < 0.075 { flakes } else { 0.0 }) * rise(0.0, 0.008, rim) * 0.9
+                c = paint_of(0xd9a021)
+            }
+            _ => {}
+        }
+        for v in [c.x, c.y, c.z, a] { pixels.push((std.num.clamp<f32>(v, 0.0, 1.0) * 255.0).to_u8()) }
+    } }
+    Image { w: SIDE, h: SIDE, pixels: move pixels }
+}
+
+/// Lets a picture with see-through parts lie on a wall as a mark, such as a sign of your own. Loaded pictures work too.
+pub fn Assets.as_mark(mut a: Assets, t: TextureId, metal: f32, rough: f32) {
+    a.finish(t, metal, rough)
+    a.ways.push((t.n, 1))
+}
+
+/// Adds the mesh "mark" and every picture in `MARKS`, so that level files can use them.
+pub fn Library.marks(mut l: Library, mut a: Assets) {
+    let quad = MeshData { vertices: [], indices: [] }
+    // It stands on its foot and looks along z, just in front of what is behind it.
+    quad.side(math.Vec3.new(0.0, 0.5, 0.006), math.Vec3.new(0.5, 0.0, 0.0), math.Vec3.new(0.0, 0.5, 0.0), 1.0)
+    l.mesh("mark", a.mesh(move quad))
+    for name in MARKS {
+        let t = a.image(Image.mark(name))
+        a.as_mark(t, if name == "mark scratches" { 0.8 } else { 0.0 }, if name == "mark leak" { 0.22 } else if name == "mark scratches" { 0.35 } else if name == "mark stripes" || name == "mark warning" || name == "mark power" { 0.5 } else { 0.92 })
+        l.texture(name, t)
+    }
+}

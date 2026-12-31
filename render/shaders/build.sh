@@ -44,5 +44,11 @@ build bounce ps_6_0 fs_blur
 build film vs_6_0 vs_main
 build film ps_6_0 fs_main
 build sky ps_6_0 fs_main
+build air vs_6_0 vs_main
+build air ps_6_0 fs_main
+build water vs_6_0 vs_main
+build water ps_6_0 fs_main
+build water ps_6_0 fs_main water_rays -DRAYS
+build water ps_6_5 fs_main water_hard "-DRAYS -DHARD"
 build flat vs_6_0 vs_main
 build flat ps_6_0 fs_main

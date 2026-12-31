@@ -15,6 +15,7 @@ pub extern service Host {
     fn texture(pixels: [u8], w: i32, h: i32, pixelated: i32) -> u32 = "render_texture"
     fn texture_file(path: [u8], pixelated: i32) -> u32 = "render_texture_file"
     fn model_file(path: [u8], height: f32) -> u32 = "render_model_file"
+    fn check_model(path: [u8], mut out: [u8]) -> i32 = "render_check_model"
     fn clip(model: u32, name: [u8]) -> i32 = "render_clip"
     fn finish(texture: u32, metal: f32, rough: f32) -> i32 = "render_finish"
     fn joint(model: u32, name: [u8]) -> i32 = "render_joint"
@@ -28,7 +29,10 @@ pub extern service Host {
     fn mix(mut out: [f32]) -> i32 = "render_mix"
     fn file_time(path: [u8]) -> i64 = "render_file_time"
     fn read_file(path: [u8], mut out: [u8]) -> i64 = "render_read_file"
-    fn frame(settings: [f32], copies: [f32], batches: [u32], models: [f32], shapes: [f32], layers: [u32]) -> i32 = "render_frame"
+    fn frame(settings: [f32], copies: [f32], batches: [u32], models: [f32], shapes: [f32], layers: [u32], effects: [f32]) -> i32 = "render_frame"
+    fn soft(mesh: u32, corners: i32) -> i32 = "render_soft"
+    fn reshape(mesh: u32, vertices: [f32]) -> i32 = "render_reshape"
+    fn drawn_as(texture: u32, how: i32) -> i32 = "render_drawn_as"
     fn fullscreen(on: i32) -> i32 = "render_fullscreen"
     fn hold_mouse(on: i32) -> i32 = "render_hold_mouse"
     fn glow(texture: u32, strength: f32) -> i32 = "render_glow"
@@ -74,7 +78,7 @@ priv enum Noise { Made { sound: SoundData }, File { path: str } }
 
 /// What a game wants loaded before it starts. File paths are looked up beside the program first, then
 /// in the current folder. A missing or damaged file stops the game with a message that names it.
-pub struct Assets { priv meshes: Vec<MeshData> = [], priv pictures: Vec<Picture> = [], priv finishes: Vec<(u32, f32, f32)> = [], priv glows: Vec<(u32, f32)> = [], priv models: Vec<(str, f32)> = [], priv sounds: Vec<Noise> = [], priv texts: Vec<str> = [] }
+pub struct Assets { priv meshes: Vec<MeshData> = [], priv pictures: Vec<Picture> = [], priv finishes: Vec<(u32, f32, f32)> = [], priv glows: Vec<(u32, f32)> = [], priv models: Vec<(str, f32)> = [], priv sounds: Vec<Noise> = [], priv texts: Vec<str> = [], priv ways: Vec<(u32, i32)> = [], priv softs: Vec<(u32, i32)> = [] }
 
 pub fn Assets.new() -> Assets { Assets {} }
 
@@ -115,6 +119,16 @@ pub fn Assets.model_file(mut a: Assets, path: str, height: f32) -> ModelId {
 /// Makes everything drawn with a texture look like a real material. `metal` and `rough` go from 0 to 1:
 /// a mirror is 1 and 0, polished gold 1 and 0.2, plastic 0 and 0.4, chalk 0 and 1.
 pub fn Assets.finish(mut a: Assets, t: TextureId, metal: f32, rough: f32) { a.finishes.push((t.n, metal, rough)) }
+
+/// What there is to say about a model or picture file, without loading it. Each line begins with "!" for what is wrong, "?" for
+/// what is worth a look, and "-" for facts such as its size.
+pub fn check_file(path: str) -> Vec<str> needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(20000, 0u8)
+    let n = Host.check_model(std.bytes.of_str(path).view_of(), mut buf.view_of_mut()).to_u64()
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(buf.view_of()[0..n]).split("\n") { if line.len() > 0 { out.push(line.clone()) } }
+    move out
+}
 
 /// Makes everything drawn with a texture shine by itself, such as sparks and lamps. 1 is as bright as the
 /// picture; more looks white hot when the scene is `real`.
@@ -170,6 +184,17 @@ pub struct Lamp {
     pub side: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
     /// Whether it lights up the haze in the air round it and shows in shiny things. Turn it off for a light that nobody should see the source of.
     pub haze: bool = true
+}
+
+/// A box in which everything is wet: floors get puddles and walls get streaks. `at` is its middle.
+@derive(Copy)
+pub struct Wet {
+    pub at: math.Vec3
+    pub size: math.Vec3
+    /// From 0, dry, to 1, mostly under water.
+    pub amount: f32 = 0.6
+    /// From 0 to 1. It makes rings in the puddles, and `draw_rain` lets drops fall.
+    pub rain: f32 = 0.0
 }
 
 /// One frame: the 3D camera, the light and the things to draw. flat.blood has the 2D calls.
@@ -240,7 +265,13 @@ pub struct Scene {
     pub smooth: bool = false
     /// The size 3D was drawn at last. The renderer fills this in.
     pub drawn_at: f32 = 1.0
+    /// Seconds, for what moves by itself, such as rings on water. `draw_world` sets it.
+    pub time: f32 = 0.0
     priv lamps: Vec<Lamp> = []
+    priv wets: Vec<Wet> = []
+    priv airs: Vec<Air> = []
+    priv pools: Vec<Pool> = []
+    priv shaped: Vec<(u32, Vec<f32>)> = []
     priv items: Vec<Item> = []
     priv shown: Vec<Figure> = []
     flat: Flat = Flat {}
@@ -265,6 +296,30 @@ pub fn Scene.lamp(mut s: Scene, at: math.Vec3, color: u32, strength: f32, reach:
 /// Adds a lamp or a spotlight to a `real` scene. The 16 nearest are used. Shadows have room for 5 lamps that shine all
 /// round, and a spotlight needs a sixth of that; when it runs out, those further away shine without shadows.
 pub fn Scene.light(mut s: Scene, l: Lamp) { if l.strength > 0.0 && l.reach > 0.3 { s.lamps.push(l) } }
+
+/// Makes everything in an area wet, in a `real` scene. The 8 nearest areas are used.
+pub fn Scene.wet(mut s: Scene, w: Wet) { if (w.amount > 0.0 || w.rain > 0.0) && w.size.x > 0.0 && w.size.y > 0.0 && w.size.z > 0.0 { s.wets.push(w) } }
+
+/// How many wet areas there are and the time, then eight numbers for each of 8.
+priv fn Scene.put_wets(s: Scene, mut out: Vec<f32>) {
+    let order: Vec<(u64, u64)> = []
+    for n in 0..s.wets.len() {
+        let w = s.wets[n]
+        // From the camera to the nearest place in it.
+        let d = s.eye.sub(w.at)
+        let off = math.Vec3.new(std.num.max<f32>(d.x.abs() - w.size.x * 0.5, 0.0), std.num.max<f32>(d.y.abs() - w.size.y * 0.5, 0.0), std.num.max<f32>(d.z.abs() - w.size.z * 0.5, 0.0))
+        order.push((off.dot(off).to_bits().to_u64(), n))
+    }
+    order.sort_unstable()
+    let count = if s.real { std.num.min<u64>(order.len(), 8) } else { 0 }
+    for v in [count.to_f32(), s.time % 1000.0, 0.0f32, 0.0] { out.push(v) }
+    for n: u64 in 0..8 {
+        if n < count {
+            let w = s.wets[order[n].1]
+            for v in [w.at.x, w.at.y, w.at.z, std.num.clamp<f32>(w.amount, 0.0, 1.0), w.size.x * 0.5, w.size.y * 0.5, w.size.z * 0.5, std.num.clamp<f32>(w.rain, 0.0, 1.0)] { out.push(v) }
+        } else { for _ in 0..8 { out.push(0.0) } }
+    }
+}
 
 /// Four numbers with how many lamps there are, then sixteen for each of 16.
 priv fn Scene.put_lamps(s: Scene, mut out: Vec<f32>) {
@@ -346,6 +401,8 @@ pub fn open(title: str, w: i32, h: i32, hidden: bool, a: Assets) needs { Host } 
         ok = n != 0
     }
     for (t, metal, rough) in a.finishes { if ok && Host.finish(t, metal, rough) == 0 { ok = false } }
+    for (m, corners) in a.softs { if ok && Host.soft(m, corners) == 0 { ok = false } }
+    for (t, how) in a.ways { if ok && Host.drawn_as(t, how) == 0 { ok = false } }
     for (t, strength) in a.glows { if ok && Host.glow(t, strength) == 0 { ok = false } }
     for (path, height) in a.models { if ok && Host.model_file(std.bytes.of_str(path).view_of(), height) == 0 { ok = false } }
     for s in a.sounds {
@@ -470,9 +527,13 @@ pub fn show(s: Scene) needs { Host } fails { Failed } {
     let rays = if s.rays { std.num.clamp<u64>(s.ray_count, 1, 64).to_f32() } else { 0.0f32 }
     for v in [rays, s.sun_size, s.mirror_count.to_f32(), s.scale] { settings.push(v) }
     s.put_lamps(mut settings)
+    s.put_wets(mut settings)
+    let effects: Vec<f32> = []
+    s.put_effects(mut effects)
+    for (m, corners) in s.shaped { if Host.reshape(m, corners.view_of()) == 0 { fail fail_now() } }
     let b = s.batched()
     let models = s.models()?
-    if Host.frame(settings.view_of(), b.copies.view_of(), b.batches.view_of(), models.view_of(), s.flat.corners.view_of(), s.flat.layers.view_of()) == 0 {
+    if Host.frame(settings.view_of(), b.copies.view_of(), b.batches.view_of(), models.view_of(), s.flat.corners.view_of(), s.flat.layers.view_of(), effects.view_of()) == 0 {
         fail fail_now()
     }
 }

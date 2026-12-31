@@ -21,6 +21,10 @@
 | `render/audio.blood` | sounds, music, and making sounds in code |
 | `render/shapes.blood` | building boxes, tubes, balls, floors, `.obj` models, pixel art and textures |
 | `render/particles.blood` | sparks, dust, smoke and fire |
+| `render/rain.blood` | falling rain |
+| `render/marks.blood` | rust, cracks and signs on walls |
+| `render/air.blood` | steam, smoke, sparks, dust, drips, fire, and water |
+| `render/cloth.blood` | cloth |
 | `render/menu.blood` | the menu |
 | `render/settings.blood` | settings, and files kept on the player's computer |
 | `render/profile.blood` | the profiler |
@@ -33,6 +37,8 @@
 | `render/seal.h` | the lock: ChaCha20-Poly1305 |
 | `render/old_glibc.h` | lets programs built on a new Linux run on older ones |
 | `render/shaders/lamps.hlsli` | the light, shadows and haze of lamps |
+| `render/shaders/wet.hlsli` | wet surfaces, puddles and the rings in them |
+| `render/shaders/air.hlsl`, `render/shaders/water.hlsl` | specks worked out on the graphics card, and the surface of water |
 | `render/shaders/bounce.hlsl` | light that bounces, and taking the grain out of it |
 | `render/shaders` | the GPU programs; run `build.sh` after changing one (needs Microsoft's `dxc` and SDL's `shadercross`) |
 | `render/font` | the font (Inter) and `bake.py`, which turns it into the letter atlas |
@@ -41,6 +47,7 @@
 | `physics/physics.blood` | physics for entities |
 | `physics/physics_host.c` | the thin C layer over Box3D, and how movers walk |
 | `studio/own_games.blood` | making a new game from `templates`, building it and opening it |
+| `studio/check.blood` | looking through the files of a game for mistakes |
 | `templates` | the starters for new games. `mygame` and `My Game` in them become the new game's name |
 | `tools/figures.py` | sculpts the enemies and the fox statue, with their bones and movements |
 | `tools/hall.py` | builds the showroom's hall from the walls in its level |

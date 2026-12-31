@@ -50,6 +50,14 @@ pub struct Entity {
     pub body: Option<Collider> = Option.None
     pub trip: Option<Trip> = Option.None
     pub lamp: Option<Lamp> = Option.None
+    /// Its box is a wet area.
+    pub wet: Option<Wetness> = Option.None
+    /// Steam, sparks and so on that come out of its box.
+    pub air: Option<AirLook> = Option.None
+    /// Its box is full of water.
+    pub water: Option<WaterLook> = Option.None
+    /// A cloth hangs in its box.
+    pub cloth: Option<ClothLook> = Option.None
     pub spin: f32 = 0.0
     pub bob: f32 = 0.0
     /// Speed each second, for movers and loose things.
@@ -60,6 +68,18 @@ pub struct Entity {
     pub grounded: bool = false
     /// How fast a mover was falling when it landed in this step, or 0.
     pub landed: f32 = 0.0
+}
+
+/// How deep the water is above a place, or 0 where there is none.
+pub fn World.depth_at(w: World, p: math.Vec3) -> f32 {
+    let most: f32 = 0.0
+    for id in w.all() {
+        let e = w.get(id)
+        if e.water is .None { continue }
+        let top = e.pos.y + e.size.y
+        if (p.x - e.pos.x).abs() < e.size.x * 0.5 && (p.z - e.pos.z).abs() < e.size.z * 0.5 && p.y >= e.pos.y - 0.3 { most = std.num.max<f32>(most, top - p.y) }
+    }
+    most
 }
 
 /// The way it faces, leaning included.
@@ -490,6 +510,25 @@ priv fn entity_of(t: Thing, base: Thing, who: str, mesh: |str| -> u32, texture: 
         }
         lamp = .Some(Lamp { color, strength: l.strength, reach: l.reach, cone: l.cone, shadows: l.shadows, at: three(l.at, 0.0, "$whose the lamp's \"at\"")?, way: if l.way.len() > 0 { three(l.way, 0.0, "$whose the lamp's \"way\"")? } else { math.Vec3.new(0.0, -1.0, 0.0) }, panel: if l.panel.len() == 2 { math.Vec2.new(l.panel[0], l.panel[1]) } else { math.Vec2.new(0.0, 0.0) } })
     }
+    let wet = if t.wet is .Some(_) { t.wet.clone() } else { base.wet.clone() }
+    if wet is .Some(w) { if !(w.amount >= 0.0 && w.amount <= 1.0 && w.rain >= 0.0 && w.rain <= 1.0) { fail BadLevel { why: "$who \"wet\" needs an \"amount\" and a \"rain\" from 0 to 1." } } }
+    let air = if t.air is .Some(_) { t.air.clone() } else { base.air.clone() }
+    if air is .Some(a) {
+        if !(a.what == "steam" || a.what == "smoke" || a.what == "sparks" || a.what == "dust" || a.what == "drips" || a.what == "fire") { fail BadLevel { why: "$who \"air\" is \"steam\", \"smoke\", \"sparks\", \"dust\", \"drips\" or \"fire\", not \"${a.what}\"." } }
+        if !(a.amount >= 0.0 && a.amount <= 20.0) { fail BadLevel { why: "$who the \"amount\" of \"air\" goes from 0 to 20." } }
+        if a.color.len() > 0 && color_number(a.color) is .None { fail BadLevel { why: "$who \"${a.color}\" is not a colour like \"#6be7ff\"." } }
+    }
+    let water = if t.water is .Some(_) { t.water.clone() } else { base.water.clone() }
+    if water is .Some(w) {
+        if !(w.clear >= 0.02 && w.clear <= 100.0 && w.waves >= 0.0 && w.waves <= 1.0) { fail BadLevel { why: "$who \"water\" is \"clear\" from 0.02 to 100 metres, and its \"waves\" go from 0 to 1." } }
+        if color_number(w.color) is .None { fail BadLevel { why: "$who \"${w.color}\" is not a colour like \"#6be7ff\"." } }
+    }
+    let cloth = if t.cloth is .Some(_) { t.cloth.clone() } else { base.cloth.clone() }
+    if cloth is .Some(c) {
+        if !(c.pins == "top" || c.pins == "corners" || c.pins == "rings" || c.pins == "side") { fail BadLevel { why: "$who the \"pins\" of a \"cloth\" are \"top\", \"corners\", \"rings\" or \"side\", not \"${c.pins}\"." } }
+        if !(c.wind >= 0.0 && c.wind <= 1.0) { fail BadLevel { why: "$who the \"wind\" of a \"cloth\" goes from 0 to 1." } }
+        if color_number(c.color) is .None { fail BadLevel { why: "$who \"${c.color}\" is not a colour like \"#6be7ff\"." } }
+    }
     let tilt = three(if t.tilt.len() > 0 { t.tilt } else { base.tilt }, 0.0, "$who \"tilt\"")?.scale(0.017453292)
     let lean = math.Quat.from_rotation_y(tilt.y).mul(math.Quat.from_rotation_x(tilt.x)).mul(math.Quat.from_rotation_z(tilt.z))
     let turn = t.turn * 0.017453292
@@ -505,6 +544,10 @@ priv fn entity_of(t: Thing, base: Thing, who: str, mesh: |str| -> u32, texture: 
         body
         trip
         lamp
+        wet: move wet
+        air: move air
+        water: move water
+        cloth: move cloth
         spin: (if t.spin != 0.0 { t.spin } else { base.spin }) * 0.017453292
         bob: if t.bob != 0.0 { t.bob } else { base.bob }
     }

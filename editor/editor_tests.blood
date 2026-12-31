@@ -1,7 +1,7 @@
 /// The editor worked by mouse and keys, as a player would.
 namespace editor.tests
 
-priv const KINDS: str = "{\"things\": [{\"kind\": \"crate\", \"look\": [{\"mesh\": \"box\"}], \"body\": {\"how\": \"solid\"}}, {\"kind\": \"barrier\", \"body\": {\"how\": \"solid\", \"size\": [2, 2, 2]}}, {\"kind\": \"spawn\"}, {\"kind\": \"ghost\"}, {\"kind\": \"torch\", \"lamp\": {\"strength\": 3}}]}"
+priv const KINDS: str = "{\"things\": [{\"kind\": \"crate\", \"look\": [{\"mesh\": \"box\"}], \"body\": {\"how\": \"solid\"}}, {\"kind\": \"barrier\", \"body\": {\"how\": \"solid\", \"size\": [2, 2, 2]}}, {\"kind\": \"spawn\"}, {\"kind\": \"ghost\"}, {\"kind\": \"torch\", \"lamp\": {\"strength\": 3}}, {\"kind\": \"wet area\", \"size\": [4, 3, 4], \"wet\": {\"amount\": 0.5}}, {\"kind\": \"pool\", \"size\": [4, 1, 4], \"water\": {}}, {\"kind\": \"pipe leak\", \"air\": {\"what\": \"steam\"}}, {\"kind\": \"banner\", \"cloth\": {}}]}"
 priv const LEVEL: str = "{\"name\": \"Test\", \"things\": [{\"kind\": \"crate\", \"at\": [0, 0, 0]}, {\"kind\": \"crate\", \"at\": [3, 0, 0], \"turn\": 45}, {\"kind\": \"barrier\", \"at\": [0, 0, 3]}, {\"kind\": \"spawn\", \"at\": [-3, 0, 0]}]}"
 priv const W: f32 = 1200.0
 priv const H: f32 = 700.0
@@ -269,5 +269,47 @@ test "the light of the level and of a lamp are changed, undone and written down"
         assert l.strength == 7.0 && l.color == 0x00ff00 && !l.shadows
         push(mut e, "Bright view")
         assert e.bright
+    }
+}
+
+test "a wet area is clicked by its middle, not anywhere inside, and its numbers are changed" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        push(mut e, "Add")
+        push(mut e, "wet area")
+        click(mut e, there(e, v(-1.5, 0.0, 2.0)), .Nothing)
+        push(mut e, "Wet (0 to 1)")
+        type_in(mut e, "0.8")
+        push(mut e, "Rain (0 to 1)")
+        type_in(mut e, "3")
+        let id = e.world.all()[4]
+        let .Some(w) = e.world.get(id).wet else { assert false; return }
+        assert w.amount == 0.8 && w.rain == 1.0
+        let _ = key(mut e, .Nothing, .Escape)
+        // Inside the area, but beside its middle: nothing of it is picked.
+        let size = e.text().len()
+        click(mut e, there(e, v(-2.6, 0.0, 3.2)), .Nothing)
+        let _ = key(mut e, .Nothing, .Delete)
+        assert e.text().len() == size
+        click(mut e, there(e, e.world.get(id).pos.add(v(0.0, 0.2, 0.0))), .Nothing)
+        let _ = key(mut e, .Nothing, .Delete)
+        assert e.world.all().len() == 4
+    }
+}
+
+test "steam, water and cloth are added, and their numbers are changed" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        for (kind, field, to, part) in [("pipe leak", "Amount of steam", "2.5", "\"amount\": 2.5"), ("pool", "Clear (metres)", "0.4", "\"clear\": 0.4"), ("banner", "Wind (0 to 1)", "9", "\"wind\": 1")] {
+            push(mut e, "Add")
+            push(mut e, kind)
+            click(mut e, there(e, v(-1.5, 0.0, 2.0)), .Nothing)
+            push(mut e, field)
+            type_in(mut e, to)
+            assert e.text().contains(part)
+            let _ = key(mut e, .Nothing, .Delete)
+        }
     }
 }
