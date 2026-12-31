@@ -31,7 +31,7 @@ merges it. You do not need to be given access to anything: work in your own copy
    git commit -m "Say what changed"
    git push -u origin what-it-is-about
    ```
-6. GitHub now builds and tests it on Windows and Linux, and starts every game on Linux. Under **Details** you see what went wrong,
+6. GitHub now builds and tests it on Windows, Linux and macOS, and starts every game on Linux and macOS. Under **Details** you see what went wrong,
    and the page of the run has pictures of the games. For your first pull request the owner has to allow this once.
 7. If something is asked for, push more commits to the same branch. The pull request updates itself.
 
@@ -43,7 +43,7 @@ merges it. You do not need to be given access to anything: work in your own copy
 - Code that looks like the code around it: short, few layers, comments that say why.
 - A line in [CHANGELOG.md](CHANGELOG.md) if people who use the engine will notice the change.
 - The guides in `docs` say the same as the code.
-- After changing a shader, run `render/shaders/build.sh` and commit `render/shaders.h` too.
+- After changing a shader, run `render/shaders/build.sh` and commit `render/shaders.h` and `render/shaders_metal.h` too.
 - `ship/seal.h` and `ship/old_glibc.h` are copies of those in `render`. Change both.
 - A new library only after an issue about it, and only with a licence that fits MIT.
 

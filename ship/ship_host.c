@@ -10,10 +10,15 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
-#include <elf.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#ifdef __linux__
+#include <elf.h>
+#endif
+#ifdef __APPLE__
+#include <crt_externs.h>
 #endif
 
 #define MAX_PATH_SIZE 1200
@@ -194,6 +199,15 @@ int32_t ship_args(uint8_t *out, size_t cap) {
         } else if (!first) all[n++] = *c;
     }
     all[n] = 0;
+    return give(all, out, cap);
+#elif defined(__APPLE__)
+    char all[1000] = "";
+    size_t n = 0;
+    for (int i = 1; i < *_NSGetArgc() && n + 1 < sizeof all; i++) {
+        if (i > 1) all[n++] = '\n';
+        SDL_strlcpy(all + n, (*_NSGetArgv())[i], sizeof all - n);
+        n = SDL_strlen(all);
+    }
     return give(all, out, cap);
 #else
     char all[1000];
@@ -377,7 +391,7 @@ static bool set_icon(const char *exe, const char *picture) {
 }
 #endif
 
-#ifndef SDL_PLATFORM_WINDOWS
+#ifdef __linux__
 // Where in the file something is that the program has at `address` when it runs, or 0.
 static size_t file_place(const uint8_t *all, size_t size, uint64_t address) {
     const Elf64_Ehdr *head = (const Elf64_Ehdr *)all;
@@ -460,8 +474,11 @@ int32_t ship_finish(const uint8_t *path, size_t n, const uint8_t *key_path, size
         if (ok && all[pe + 24 + 68] == 3) all[pe + 24 + 68] = 2;
         ok = ok && (tail_end(all, size, size) == size || SDL_SetError("the program is signed already. Sign it after exporting"));
     }
-#ifndef SDL_PLATFORM_WINDOWS
+#ifdef __linux__
     else ok = ok && look_beside(all, size);
+#elif !defined(SDL_PLATFORM_WINDOWS)
+    // A Mac refuses a program that was changed after it was signed, and every program is signed when it is built.
+    else ok = SDL_SetError("exporting on a Mac is not possible yet");
 #endif
     if (!ok) {
         SDL_free(all);

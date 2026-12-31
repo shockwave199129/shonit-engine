@@ -21,6 +21,9 @@
 #include <signal.h>
 #include <unistd.h>
 #endif
+#ifdef SDL_PLATFORM_APPLE
+#include <mach-o/dyld.h>
+#endif
 
 #ifdef SDL_PLATFORM_WINDOWS
 // ---- When SDL3.dll is missing ----
@@ -78,6 +81,9 @@ static bool own_program(char *out, size_t cap) {
     wchar_t wide[1024];
     DWORD n = GetModuleFileNameW(NULL, wide, SDL_arraysize(wide));
     return n > 0 && n < SDL_arraysize(wide) && WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, (int)cap, NULL, NULL) > 0;
+#elif defined(SDL_PLATFORM_APPLE)
+    uint32_t size = (uint32_t)cap;
+    return _NSGetExecutablePath(out, &size) == 0;
 #else
     ssize_t n = readlink("/proc/self/exe", out, cap - 1);
     if (n <= 0) return false;

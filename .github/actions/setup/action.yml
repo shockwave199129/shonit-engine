@@ -1,5 +1,5 @@
 name: Set up
-description: Installs Blood and, on Linux, Shonit's SDL and what the games need to start without a graphics card
+description: Installs Blood and SDL and, on Linux, what the games need to start without a graphics card
 inputs:
   blood:
     description: The version of Blood
@@ -8,6 +8,8 @@ inputs:
     default: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
   windows-sha256:
     default: 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+  macos-sha256:
+    default: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
 runs:
   using: composite
   steps:
@@ -94,3 +96,30 @@ runs:
         "$to\bin" >> $env:GITHUB_PATH
         & "$to\bin\blood.exe" --version
         if ($LASTEXITCODE -ne 0) { throw "Blood does not start" }
+
+    # ---- macOS ----
+    - name: Install SDL
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: 1
+        HOMEBREW_NO_INSTALL_CLEANUP: 1
+      run: |
+        brew install sdl3
+        brew list --versions sdl3
+
+    - name: Install Blood
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.blood }}
+        SHA256: ${{ inputs.macos-sha256 }}
+      run: |
+        file="blood-$VERSION-macos-arm64.tar.gz"
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o "$file" "https://github.com/anomalyco/blood/releases/download/v$VERSION/$file"
+        echo "$SHA256  $file" | shasum -a 256 -c -
+        mkdir -p blood && tar xzf "$file" -C blood
+        bin=$(dirname "$(find "$PWD/blood" -name blood -type f -perm -u+x | head -1)")
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/blood" --version

@@ -157,6 +157,10 @@ fn Job.begin(mut j: Job) needs { Files } {
         j.stage = .Failed { why: "There is no game in games/${j.game}. Keep this program in the engine's main folder" }
         return
     }
+    if std.os.target_os() == 1u8 {
+        j.stage = .Failed { why: "Exporting on a Mac is not possible yet. A Windows or Linux computer can do it" }
+        return
+    }
     if Files.folder(b("finished/build").view_of()) == 0 || Files.folder(b("${j.folder()}/Licences").view_of()) == 0 {
         j.fail_with("The folder could not be made")
         return

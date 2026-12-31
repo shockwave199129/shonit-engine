@@ -482,6 +482,8 @@ bool rays_can_be_hard(void) {
     H.looked = true;
 #ifdef SDL_PLATFORM_WINDOWS
     H.sdl = SDL_LoadObject("SDL3.dll");
+#elif defined(SDL_PLATFORM_APPLE)
+    return false; // Only Shonit's own SDL can, and only for DirectX and Vulkan.
 #else
     H.sdl = SDL_LoadObject("libSDL3.so.0");
 #endif

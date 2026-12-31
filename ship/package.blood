@@ -7,5 +7,6 @@ Package {
         common: Link { c_sources: ["ship_host.c"], include_dirs: ["."], c_flags: ["-std=c23", "-O2"] }
         windows: Link { libs: ["SDL3"], ld_flags: ["-Wl,/DELAYLOAD:SDL3.dll"] }
         linux: Link { libs: ["SDL3"], ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"] }
+        macos: Link { libs: ["SDL3"], ld_flags: ["-L/opt/homebrew/lib"] }
     }
 }

@@ -1,9 +1,11 @@
 #!/bin/sh
-# Rebuilds render/shaders.h. Needs Microsoft's dxc on PATH, and only after changing a shader.
+# Rebuilds render/shaders.h and render/shaders_metal.h, the same shaders for Macs. Only needed after changing one.
+# Needs Microsoft's dxc and SDL's shadercross (https://github.com/libsdl-org/SDL_shadercross) on PATH.
 set -e
 cd "$(dirname "$0")"
 out=../shaders.h
-echo "// Made by shaders/build.sh from the .hlsl files beside it. Do not edit." > $out
+metal=../shaders_metal.h
+echo "// Made by shaders/build.sh from the .hlsl files beside it. Do not edit." | tee $out > $metal
 # File, shader model, entry point, then perhaps a name and flags for another version of the same file.
 build() {
     name=${4:-$1}
@@ -16,6 +18,16 @@ build() {
         echo "static const unsigned char ${name}_$3_$kind[] = {" >> $out
         xxd -i < built.$kind >> $out
         echo "};" >> $out
+        # Macs have no ray tracing hardware that SDL can ask, so they do without those shaders.
+        case $kind$name$3 in dxil*|*hard*|*bounce*|*guide*) ;; *)
+            stage=fragment
+            [ $2 = vs_6_0 ] && stage=vertex
+            shadercross built.spv -s SPIRV -d MSL -t $stage -e $3 --msl-version 2.3.0 -o built.metal
+            echo "static const char ${name}_$3_metal[] =" >> $metal
+            sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/\\n"/' built.metal >> $metal
+            echo ";" >> $metal
+            rm built.metal
+        esac
         rm built.$kind
     done
 }

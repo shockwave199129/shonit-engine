@@ -33,7 +33,7 @@
 | `render/seal.h` | the lock: ChaCha20-Poly1305 |
 | `render/old_glibc.h` | lets programs built on a new Linux run on older ones |
 | `render/shaders/bounce.hlsl` | light that bounces, and taking the grain out of it |
-| `render/shaders` | the GPU programs; run `build.sh` after changing one (needs Microsoft's `dxc`) |
+| `render/shaders` | the GPU programs; run `build.sh` after changing one (needs Microsoft's `dxc` and SDL's `shadercross`) |
 | `render/font` | the font (Inter) and `bake.py`, which turns it into the letter atlas |
 | `physics/physics.blood` | physics for entities |
 | `physics/physics_host.c` | the thin C layer over Box3D, and how movers walk |
@@ -55,6 +55,6 @@
 - Without `physics.step`, bodies are upright boxes that do not push each other. Movers are always upright.
 - Models have no physics shape of their own yet, so walls in a model need boxes in the level.
 - Walking and looking with the gamepad's sticks cannot be moved to other sticks; every key and button can be changed.
-- Games are exported for the system that the editor runs on, Windows or Linux. There is no macOS version yet.
+- Games are exported for the system that the editor runs on, Windows or Linux. A Mac runs the engine, but cannot export yet.
 - The editor works on 3D level files. The dungeon's maps are still edited as text.
 - Blood is pre-alpha, so a newer version may need changes here.
