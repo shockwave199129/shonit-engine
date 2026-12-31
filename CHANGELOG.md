@@ -5,6 +5,9 @@
 - Exported games have the engine's own licence in `Licences` too
 - `editor.exe export` names every game there is when it does not know the one you asked for
 - Windows: `blood test` passes without copying `SDL3.dll` anywhere, and a game without its `SDL3.dll` says what to do
+- Dungeon has a third level, which is harder
+- Text can be in Greek, Russian, Ukrainian, Belarusian, Bulgarian, Serbian and Macedonian
+- Linux: `linux.sh` says what to install on Fedora and Arch too, and Fedora finds the SDL that it builds
 
 ## 0.1.0
 

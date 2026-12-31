@@ -9,7 +9,7 @@ const SIZE: f32 = 26.0
 
 /// The levels, in order. Each is a picture of the map in text:
 ///   # wall   . floor   @ hero   s slime   g gold   > stairs
-pub const LEVELS: [str; 2] = ["games/dungeon/levels/level1.txt", "games/dungeon/levels/level2.txt"]
+pub const LEVELS: [str; 3] = ["games/dungeon/levels/level1.txt", "games/dungeon/levels/level2.txt", "games/dungeon/levels/level3.txt"]
 
 @derive(Copy, std.Json)
 pub struct Slime { x: f32, y: f32, hp: i64 = 8, wait: i64 = 0, flash: i64 = 0 }

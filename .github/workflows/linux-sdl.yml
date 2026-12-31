@@ -1,0 +1,28 @@
+# Runs render/vendor/sdl-rays/linux.sh on a fresh Debian, Fedora and Arch, with only the packages that it names itself.
+name: SDL on Linux
+
+on:
+  pull_request:
+    paths: [render/vendor/sdl-rays/**, render/old_glibc.h, .github/workflows/linux-sdl.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "fedora:latest", "archlinux:latest"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build SDL and use it
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker run --rm -v "$PWD:/engine:ro" "$IMAGE" sh /engine/.github/scripts/fresh-linux.sh
