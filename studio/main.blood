@@ -141,12 +141,19 @@ fn show_choices(c: Choice, mut f: render.Scene) {
     button(mut f, if c.exporting { "Back to the levels" } else { "Export a game for players" }, c.tab)
 }
 
+/// What to say when there is no such game to export.
+fn no_game(name: str) -> str {
+    let names: Vec<str> = []
+    for (game, _) in GAMES { names.push(game.clone()) }
+    "There is no game called \"$name\". Try one of these: ${std.text.join(names, ", ")}"
+}
+
 /// "editor.exe export archer" does the same without a window.
 fn export_here(name: str) -> u8 needs { ship.Files, std.sys.Stdio } {
     let title = ""
     for (game, players) in GAMES { if game == name { title = players.clone() } }
     if title.len() == 0 {
-        let _ = std.sys.Stdio.write_out("There is no game called \"$name\". Try: archer, crystal, showroom, dungeon or cube\n") ?? ()
+        let _ = std.sys.Stdio.write_out("${no_game(name)}\n") ?? ()
         return 2
     }
     let j = ship.Job.new(name, title)

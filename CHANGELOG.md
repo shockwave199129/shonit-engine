@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- Exported games have the engine's own licence in `Licences` too
+- `editor.exe export` names every game there is when it does not know the one you asked for
+
 ## 0.1.0
 
 The first release: the engine, its level editor, and four games to try.
