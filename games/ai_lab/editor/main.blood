@@ -1,0 +1,49 @@
+/// The level editor for this game. Shonit Editor builds and opens it, and F2 plays the level.
+/// When the game draws a kind of thing as a model itself, tell the editor in `make`:
+///   ed.show("robot", game.art.robot, 0.0)
+namespace ai_lab.editor
+
+struct Studio { game: ai_lab.game.Game, ed: editor.Editor }
+
+fn make(mut a: render.Assets) -> Studio needs { render.Host } {
+    let texts = a.texts()
+    let game = ai_lab.game.create(mut a)
+    let p = game.feet()
+    let ed = editor.Editor.new(ai_lab.game.FILES, 1, texts, game.art.names, p.add(math.Vec3.new(5.0, 7.0, 11.0)), p.add(math.Vec3.new(0.0, 0.5, -3.0)))
+    Studio { game: move game, ed: move ed }
+}
+
+fn step(mut s: Studio, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host, physics.Solver } {
+    s.ed.look_speed = s.game.menu.settings.look_speed
+    match s.ed.update(i) {
+        .Nothing => {}
+        .Opened => {
+            s.game.try_level(s.ed.text())
+            s.game.look_at(s.ed.world)
+        }
+        .Changed => s.game.look_at(s.ed.world)
+        .Play => s.game.try_level(s.ed.text())
+        .Close => return .Quit
+        // Leaving the game only leads back here.
+        .Game => if ai_lab.game.update(mut s.game, i, mut a) is .Quit { s.ed.come_back() }
+    }
+    .Continue
+}
+
+fn show(s: Studio, mut f: render.Scene) {
+    if !s.ed.open {
+        ai_lab.game.draw(s.game, mut f)
+        s.ed.draw_over_game(mut f)
+        return
+    }
+    s.game.light(mut f)
+    s.ed.aim_camera(mut f)
+    s.game.draw_level(mut f)
+    s.ed.draw(mut f)
+}
+
+pub fn main() -> u8 {
+    provide { render.Host, physics.Solver } {
+        render.play<Studio>("Level editor, AI Lab", 1280, 720, ai_lab.game.FILES, { mut a => make(mut a) }, { mut s, i, mut a => step(mut s, i, mut a) }, show)
+    }
+}

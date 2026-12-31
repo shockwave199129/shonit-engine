@@ -164,3 +164,23 @@ test "the way round a wall leads round it, and a closed room has none" {
     assert at.sub(goal).length() < 1.0 && went > 11.0 && went < 18.0
     assert p.way(math.Vec3.new(20.0, 0.0, 20.0)) is .None
 }
+
+test "the light of a level and its lamps are kept in its file, and mistakes in them are explained" {
+    let text = "{\"light\": {\"sun_height\": 12, \"sky\": \"#203040\", \"fog\": 40}, \"things\": [{\"kind\": \"a\", \"at\": [1, 2, 3], \"tilt\": [90, 0, 0], \"lamp\": {\"color\": \"#ff8800\", \"cone\": 45, \"at\": [0, 1, 0]}}, {\"kind\": \"a\", \"at\": [0, 0, 0]}]}"
+    let kinds = engine.Level.parse("{\"things\": [{\"kind\": \"a\", \"lamp\": {\"strength\": 3}}]}")?
+    let l = engine.Level.parse(text)?
+    let again = engine.Level.parse(l.to_text())?
+    assert again.to_text() == l.to_text()
+    let w = engine.World.load(again, kinds, { _m => 1 }, { _t => 1 })?
+    let .Some(d) = w.light else { assert false; return }
+    assert d.sun_height == 12.0 && d.sky == "#203040" && d.fog == 40.0 && d.exposure == 0.8
+    let .Some(own) = w.get(w.all()[0]).lamp else { assert false; return }
+    assert own.color == 0xff8800 && own.cone == 45.0 && own.strength == 2.0 && own.shadows && own.at.y == 1.0
+    let .Some(usual) = w.get(w.all()[1]).lamp else { assert false; return }
+    assert usual.strength == 3.0
+    for (bad, word) in [("{\"light\": {\"sky\": \"blue\"}, \"things\": []}", "blue"), ("{\"light\": {\"exposure\": 0}, \"things\": []}", "exposure"), ("{\"things\": [{\"kind\": \"a\", \"at\": [0, 0, 0], \"lamp\": {\"cone\": 200}}]}", "cone")] {
+        let level = engine.Level.parse(bad)?
+        let why = { let _ = engine.World.load(level, kinds, { _m => 1 }, { _t => 1 })?; "" } catch { engine.BadLevel { why } => move why }
+        assert why.contains(word)
+    }
+}

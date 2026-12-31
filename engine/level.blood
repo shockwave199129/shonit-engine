@@ -54,6 +54,39 @@ pub struct Path {
     pub seconds: f32
 }
 
+/// A lamp in a level file. It is at `at` inside its thing, and a spotlight shines down until the thing is tilted.
+@derive(std.Json)
+pub struct LampLook {
+    pub color: str = "#ffd9a0"
+    pub strength: f32 = 2.0
+    /// How many metres its light goes.
+    pub reach: f32 = 8.0
+    /// The angle of a spotlight in degrees, or 0 for a lamp that shines all round.
+    pub cone: f32 = 0.0
+    pub shadows: bool = true
+    pub at: Vec<f32> = []
+    /// Which way a spotlight shines inside its thing. Left out, it is down.
+    pub way: Vec<f32> = []
+}
+
+/// The light of a whole level: the sun, the sky and the camera. Angles are in degrees.
+@derive(std.Json)
+pub struct Daylight {
+    /// How high the sun is: 90 is right above, and 5 is evening.
+    pub sun_height: f32 = 50.0
+    /// Where it stands, round about.
+    pub sun_turn: f32 = 35.0
+    /// 0 is no sun, for the night and for rooms.
+    pub sun_power: f32 = 3.0
+    pub sky: str = "#86b4dd"
+    /// How much light comes from the sky all round. A closed room has little, such as 0.05.
+    pub sky_power: f32 = 1.0
+    /// How much light the camera lets in.
+    pub exposure: f32 = 0.8
+    /// Where haze hides everything, or 0 for none.
+    pub fog: f32 = 0.0
+}
+
 /// One thing in a 3D level: what kind it is, where it is, and any components. Components left out come
 /// from the thing of the same kind in the game's file of kinds. Positions are the middle of the
 /// thing's underside, with y up.
@@ -72,6 +105,7 @@ pub struct Thing {
     pub look: Vec<Look> = []
     pub body: Option<Body> = Option.None
     pub path: Option<Path> = Option.None
+    pub lamp: Option<LampLook> = Option.None
     /// Degrees it turns in a second.
     pub spin: f32 = 0.0
     /// How far it floats up and down.
@@ -84,6 +118,8 @@ pub struct Level {
     pub name: str = ""
     /// Whether there is ground at height 0. Without it, things can fall for ever.
     pub ground: bool = true
+    /// The light of the level. Without it, the game decides.
+    pub light: Option<Daylight> = Option.None
     pub things: Vec<Thing>
 }
 
@@ -151,6 +187,12 @@ pub fn Thing.to_text(t: Thing) -> str {
         out.push(", \"shape\": ${std.json.encode(b.shape)}, \"weight\": ${plain(b.weight)}, \"bounce\": ${plain(b.bounce)}, \"grip\": ${plain(b.grip)}}")
     }
     if t.path is .Some(p) { out.push(", \"path\": {\"to\": ${row(p.to)}, \"seconds\": ${plain(p.seconds)}}") }
+    if t.lamp is .Some(l) {
+        out.push(", \"lamp\": {\"color\": ${std.json.encode(l.color)}, \"strength\": ${plain(l.strength)}, \"reach\": ${plain(l.reach)}, \"cone\": ${plain(l.cone)}, \"shadows\": ${l.shadows}")
+        if l.at.len() > 0 { out.push(", \"at\": ${row(l.at)}") }
+        if l.way.len() > 0 { out.push(", \"way\": ${row(l.way)}") }
+        out.push("}")
+    }
     if t.spin != 0.0 { out.push(", \"spin\": ${plain(t.spin)}") }
     if t.bob != 0.0 { out.push(", \"bob\": ${plain(t.bob)}") }
     out.push("}")
@@ -161,6 +203,9 @@ pub fn Thing.to_text(t: Thing) -> str {
 pub fn Level.to_text(l: Level) -> str {
     let out = "{\n  \"name\": ${std.json.encode(l.name)},\n"
     if !l.ground { out.push("  \"ground\": false,\n") }
+    if l.light is .Some(d) {
+        out.push("  \"light\": {\"sun_height\": ${plain(d.sun_height)}, \"sun_turn\": ${plain(d.sun_turn)}, \"sun_power\": ${plain(d.sun_power)}, \"sky\": ${std.json.encode(d.sky)}, \"sky_power\": ${plain(d.sky_power)}, \"exposure\": ${plain(d.exposure)}, \"fog\": ${plain(d.fog)}},\n")
+    }
     out.push("  \"things\": [")
     for n in 0..l.things.len() { out.push("${if n == 0 { "\n    " } else { LINE }}${l.things[n].to_text()}") }
     out.push("\n  ]\n}\n")

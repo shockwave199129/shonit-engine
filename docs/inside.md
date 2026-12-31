@@ -32,9 +32,12 @@
 | `render/render_ship.c` | what an exported game does: locked files and saves, the log and crash reports |
 | `render/seal.h` | the lock: ChaCha20-Poly1305 |
 | `render/old_glibc.h` | lets programs built on a new Linux run on older ones |
+| `render/shaders/lamps.hlsli` | the light, shadows and haze of lamps |
 | `render/shaders/bounce.hlsl` | light that bounces, and taking the grain out of it |
 | `render/shaders` | the GPU programs; run `build.sh` after changing one (needs Microsoft's `dxc` and SDL's `shadercross`) |
 | `render/font` | the font (Inter) and `bake.py`, which turns it into the letter atlas |
+| `engine/minds.blood` | behaviour trees |
+| `engine/foresee.blood` | looking ahead: Monte Carlo tree search |
 | `physics/physics.blood` | physics for entities |
 | `physics/physics_host.c` | the thin C layer over Box3D, and how movers walk |
 | `studio/own_games.blood` | making a new game from `templates`, building it and opening it |
@@ -47,7 +50,7 @@
 - The font covers Western European, Greek and Cyrillic letters and a few symbols. Others show as `?`. To add some, put them
   in `CODES` in `render/font/bake.py` and run it. Bengali, Hindi and Arabic need more than that: their letters join and change places.
 - Sounds are loaded whole, so an hour-long OGG would use over a gigabyte of memory.
-- One sun, and 16 lamps that cast no shadows. All gamepads control the same player.
+- One sun, and 16 lamps, of which about 5 can cast shadows at a time (or 32 spotlights). All gamepads control the same player.
 - Model pictures larger than 2,048 pixels are made smaller. Models compressed with Draco or meshopt, and
   faces that move by morph targets, are not read.
 - Hardware ray tracing has only been tried on the cards listed in `render/vendor/sdl-rays/README.md`.

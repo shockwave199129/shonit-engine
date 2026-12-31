@@ -6,8 +6,11 @@ cbuffer Light : register(b0, space3) {
     float4 from;        // xyz: where the camera is, w: 1 when the frame is in linear light
     float4 power;       // x: sun strength, y: 1 when there are shadows, z: size of a shadow pixel
     float4 rays;        // x: rays to the sun, y: its size, z: where the tree of things starts, w: rays for each pixel of a mirror
-    float4 bounced;     // x: 1 when bounce.hlsl has worked out the light that bounces, yz: the size of one of our pixels
+    float4 bounced;     // x: 1 when bounce.hlsl has worked out the light that bounces, yz: the size of one of our pixels,
+                        // w: how strong the light of the sky is, less than 1 indoors
 };
+// The sun has the upper two thirds of the shadow picture. The rest is for lamps.
+static const float2 SUN_PART = float2(1.0, 2.0 / 3.0);
 
 // Directions as two numbers.
 float2 pack_normal(float3 n) {

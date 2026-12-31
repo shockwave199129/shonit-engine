@@ -1,0 +1,6 @@
+{"first": [
+    {"name": "hunting", "all": [{"when": "is after you"}, {"name": "thinks ahead", "best": ["chase", "cut you off", "wait for you"], "every": 0.6}]},
+    {"name": "searching", "all": [{"when": "knows where you were"}, {"do": "go there"}, {"do": "look round"}, {"do": "forget it"}]},
+    {"name": "curious", "all": [{"when": "heard something"}, {"do": "go and listen"}, {"do": "look round"}, {"do": "forget it"}]},
+    {"name": "on patrol", "do": "walk the round"}
+]}

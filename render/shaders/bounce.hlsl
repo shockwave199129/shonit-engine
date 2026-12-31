@@ -38,6 +38,7 @@ cbuffer Look : register(b1, space3) {
     float4 old_eye;
 };
 cbuffer Lights : register(b2, space3) { Lamps lamps; };
+#include "lamps.hlsli"
 
 #define LIST_AT t6
 #define WORLD_AT t7
@@ -56,7 +57,7 @@ float next(inout uint seed) {
 // The light that arrives from one direction, from the sky or from what stands in the way.
 float3 arriving(float3 o, float3 dir, float3 air, float power_up) {
     Hit h;
-    if (!trace(o, dir, 60.0, false, h)) return sky_light(dir, air, power_up, 0.3);
+    if (!trace(o, dir, 60.0, false, h)) return sky_light(dir, air, power_up, 0.3) * bounced.w;
     float4 a = item(h.thing), b = item(h.thing + 1), c = item(h.thing + 2);
     float4 info = item(h.thing + 3), paint = item(h.thing + 4);
     float4 d0 = item(h.tri + 3), d1 = item(h.tri + 4), d2 = item(h.tri + 5), d3 = item(h.tri + 6);
@@ -76,8 +77,8 @@ float3 arriving(float3 o, float3 dir, float3 air, float power_up) {
         if (!trace(at, sun.xyz, SUN_FAR, true, s)) lit = 1.0;
     }
     // Light that bounced more than once is only estimated.
-    float3 around = lerp(sky_light(float3(0, -1, 0), air, power_up, 0.0), sky_light(float3(0, 0.6, 0), air, power_up, 0.0), n.y * 0.5 + 0.5);
-    return color * (nl * lit * power.x * sun_color(sun.y) * 1.4 + around * 0.8 + lamp_light(lamps, at, n, 0.1));
+    float3 around = lerp(sky_light(float3(0, -1, 0), air, power_up, 0.0), sky_light(float3(0, 0.6, 0), air, power_up, 0.0), n.y * 0.5 + 0.5) * bounced.w;
+    return color * (nl * lit * power.x * sun_color(sun.y) * 1.4 + around * 0.8 + lamp_light(at, n, 0.1));
 }
 
 // What the shadow picture says. It is rough, but it has no grain, so a change in it means that something moved.
@@ -86,7 +87,7 @@ float shadow_says(float3 at, float3 n) {
     if (max(abs(p.x), abs(p.y)) > 0.97 || p.z >= 1.0) return 1.0;
     float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
     float sum = 0.0;
-    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) sum += shade.SampleCmpLevelZero(shade_how, uv + float2(x, y) * power.z * 2.0, p.z - 0.0004);
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) sum += shade.SampleCmpLevelZero(shade_how, (uv + float2(x, y) * power.z * 2.0) * SUN_PART, p.z - 0.0004);
     return sum / 9.0;
 }
 

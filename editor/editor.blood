@@ -65,6 +65,10 @@ pub struct Editor {
     snap: u64 = 1
     /// Shows walls and the like that players never see.
     unseen: bool = false
+    /// The right side shows the light of the whole level when nothing is picked.
+    lighting: bool = false
+    /// Shows a dark level in daylight, only here.
+    bright: bool = false
     /// The left side lists kinds to add instead of what is in the level.
     adding: bool = false
     /// The kind that a click adds, and where it would go.
@@ -527,16 +531,85 @@ fn Editor.grow(mut e: Editor, axis: u64, by: f32) {
 
 // ---- The numbers on the right ----
 
-/// 0 to 2 place, 3 turn, 4 to 6 size, 7 to 9 lean, 10 the name.
+/// Whether the light of the level is on the right.
+fn Editor.shows_light(e: Editor) -> bool { e.lighting && e.picked.len() == 0 }
+
+/// The lamp of a thing, its own or its kind's.
+fn Editor.lamp_of(e: Editor, l: engine.Level, n: u64) -> Option<engine.LampLook> {
+    let t = l.things[n]
+    if t.lamp is .Some(_) { return t.lamp.clone() }
+    for k in e.kinds.things { if k.kind == t.kind { return k.lamp.clone() } }
+    .None
+}
+
+/// Whether a field holds words or a colour instead of a number.
+fn is_text(f: u64) -> bool { f == 10 || f == 14 || f == 23 }
+
+fn Editor.field_text(e: Editor, f: u64) -> str {
+    if f == 10 { return e.level.things[e.picked[0]].name.clone() }
+    if f == 14 { return match e.lamp_of(e.level, e.picked[0]) { .Some(l) => l.color.clone(), .None => "" } }
+    if f == 23 { return match e.level.light { .Some(d) => d.sky.clone(), .None => "" } }
+    short(e.field(e.level, f))
+}
+
+/// How much a field changes for each pixel that the mouse is dragged, and in which steps.
+fn Editor.feel(e: Editor, f: u64) -> (f32, f32) {
+    match f {
+        11 | 22 => (0.02, 0.1)
+        12 => (0.05, 0.5)
+        20 | 21 => (0.5, 1.0)
+        24 | 25 => (0.005, 0.05)
+        26 => (0.5, 1.0)
+        3 | 7 | 8 | 9 | 13 => (0.5, if e.snap == 0 && f != 13 { 0.0 } else { 5.0 })
+        _ => (0.02, e.step())
+    }
+}
+
+/// Gives the level a light of its own, or takes it away, which leaves the light to the game again.
+fn Editor.own_light(mut e: Editor) -> Did needs { render.Host } {
+    let old = e.level.clone()
+    e.level.light = if e.level.light is .Some(_) { .None } else { .Some(engine.Daylight {}) }
+    e.remember(move old)
+    let _ = e.rebuild()
+    .Changed
+}
+
+/// Switches the shadows of the picked lamp.
+fn Editor.lamp_shadows(mut e: Editor) -> Did needs { render.Host } {
+    if e.picked.len() != 1 { return .Nothing }
+    let n = e.picked[0]
+    let .Some(l) = e.lamp_of(e.level, n) else { return .Nothing }
+    let old = e.level.clone()
+    l.shadows = !l.shadows
+    e.level.things[n].lamp = .Some(move l)
+    e.remember(move old)
+    let _ = e.rebuild()
+    .Changed
+}
+
+/// 0 to 2 place, 3 turn, 4 to 6 size, 7 to 9 lean, 10 the name, 11 to 14 its lamp, 20 to 26 the light of the level.
 fn Editor.fields(e: Editor) -> Vec<(u64, str)> {
+    if e.shows_light() {
+        if e.level.light is .None { return [] }
+        return [(20, "Sun height"), (21, "Sun turn"), (22, "Sun strength"), (23, "Sky colour  #"), (24, "Light of the sky"), (25, "Camera (exposure)"), (26, "Haze (metres)")]
+    }
     if e.picked.len() != 1 { return [] }
     let out: Vec<(u64, str)> = [(0, "X"), (1, "Y (up)"), (2, "Z"), (3, "Turn")]
     if e.can_grow(e.picked[0]) { for f in [(4u64, "Wide"), (5, "High"), (6, "Deep")] { out.push((f.0, f.1.clone())) } }
     for f in [(7u64, "Tilt x"), (8, "Tilt y"), (9, "Tilt z"), (10, "Name")] { out.push((f.0, f.1.clone())) }
+    if e.lamp_of(e.level, e.picked[0]) is .Some(_) { for f in [(11u64, "Lamp strength"), (12, "Lamp reach"), (13, "Cone (0 = round)"), (14, "Lamp colour  #")] { out.push((f.0, f.1.clone())) } }
     move out
 }
 
 fn Editor.field(e: Editor, l: engine.Level, f: u64) -> f32 {
+    if f >= 20 {
+        let .Some(d) = l.light else { return 0.0 }
+        return match f { 20 => d.sun_height, 21 => d.sun_turn, 22 => d.sun_power, 24 => d.sky_power, 25 => d.exposure, 26 => d.fog, _ => 0.0 }
+    }
+    if f >= 11 {
+        let .Some(p) = e.lamp_of(l, e.picked[0]) else { return 0.0 }
+        return match f { 11 => p.strength, 12 => p.reach, 13 => p.cone, _ => 0.0 }
+    }
     let t = l.things[e.picked[0]]
     let s = e.size_of(t)
     match f {
@@ -551,8 +624,33 @@ fn Editor.field(e: Editor, l: engine.Level, f: u64) -> f32 {
 }
 
 fn Editor.set_field(mut e: Editor, f: u64, to: f32) {
-    let n = e.picked[0]
     if to.is_nan() || to.abs() > 9999.0 { return }
+    if f >= 20 {
+        let .Some(d) = e.level.light.clone() else { return }
+        match f {
+            20 => d.sun_height = std.num.clamp<f32>(to, -10.0, 90.0)
+            21 => d.sun_turn = within(to)
+            22 => d.sun_power = std.num.clamp<f32>(to, 0.0, 20.0)
+            24 => d.sky_power = std.num.clamp<f32>(to, 0.0, 4.0)
+            25 => d.exposure = std.num.clamp<f32>(to, 0.05, 10.0)
+            26 => d.fog = std.num.clamp<f32>(to, 0.0, 2000.0)
+            _ => {}
+        }
+        e.level.light = .Some(move d)
+        return
+    }
+    let n = e.picked[0]
+    if f >= 11 {
+        let .Some(l) = e.lamp_of(e.level, n) else { return }
+        match f {
+            11 => l.strength = std.num.clamp<f32>(to, 0.0, 200.0)
+            12 => l.reach = std.num.clamp<f32>(to, 0.5, 200.0)
+            13 => l.cone = std.num.clamp<f32>(to, 0.0, 150.0)
+            _ => {}
+        }
+        e.level.things[n].lamp = .Some(move l)
+        return
+    }
     let s = e.size_of(e.level.things[n])
     match f {
         0 | 1 | 2 => {
@@ -584,10 +682,24 @@ fn Editor.set_field(mut e: Editor, f: u64, to: f32) {
 fn Editor.finish_typing(mut e: Editor) -> Did needs { render.Host } {
     let .Some(f) = e.typing else { return .Nothing }
     e.typing = .None
-    if e.picked.len() != 1 { return .Nothing }
+    if f < 20 && e.picked.len() != 1 { return .Nothing }
     let old = e.level.clone()
     if f == 10 {
         e.level.things[e.picked[0]].name = e.typed.trim().clone()
+    } else if is_text(f) {
+        // The sign before a colour may be left out.
+        let color = "#${e.typed.trim().replace("#", "").lower()}"
+        if engine.color_number(color) is .None {
+            e.say("A colour is six of 0 to 9 and a to f, such as ff9a3c")
+            return .Nothing
+        }
+        if f == 23 { if e.level.light.clone() is .Some(d) {
+            d.sky = move color
+            e.level.light = .Some(move d)
+        } } else if e.lamp_of(e.level, e.picked[0]) is .Some(l) {
+            l.color = move color
+            e.level.things[e.picked[0]].lamp = .Some(move l)
+        }
     } else {
         let read = number(e.typed)
         let .Some(to) = read else {

@@ -181,7 +181,7 @@ float3 seen_along(float3 from, float3 dir, float3 air, float bounce) {
     for (int i = 0; i < 3 && going; i++) {
         Hit h;
         if (!trace(from, dir, 500.0, false, h)) {
-            seen = through * sky_light(dir, air, bounce, 0.0);
+            seen = through * sky_light(dir, air, bounce, 0.0) * bounced.w;
             going = false;
         } else {
             float4 a = item(h.thing), b = item(h.thing + 1), c = item(h.thing + 2);
@@ -208,8 +208,8 @@ float3 seen_along(float3 from, float3 dir, float3 air, float bounce) {
                     Hit s;
                     if (!trace(from, sun.xyz, SUN_FAR, true, s)) lit = 1.0;
                 }
-                float3 around = lerp(sky_light(float3(0, -1, 0), air, bounce, 0.0), sky_light(float3(0, 0.6, 0), air, bounce, 0.0), n.y * 0.5 + 0.5);
-                seen = through * color * (nl * lit * power.x * sun_color(sun.y) + around * 0.75);
+                float3 around = lerp(sky_light(float3(0, -1, 0), air, bounce, 0.0), sky_light(float3(0, 0.6, 0), air, bounce, 0.0), n.y * 0.5 + 0.5) * bounced.w;
+                seen = through * color * (nl * lit * power.x * sun_color(sun.y) + around * 0.75 + lamp_light(from, n, 0.1));
                 going = false;
             }
         }

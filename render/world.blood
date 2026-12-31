@@ -26,10 +26,35 @@ pub fn Library.build_level(l: Library, level: engine.Level, kinds: engine.Level)
     engine.World.load(level, kinds, { m => number_of(l.meshes, m) }, { t => number_of(l.textures, t) })?
 }
 
-/// Lists every entity to be drawn.
+/// Lights the scene as a level's file says.
+pub fn Scene.daylight(mut s: Scene, d: engine.Daylight) {
+    let (hs, hc) = std.f32.sin_cos(std.num.clamp<f32>(d.sun_height, -90.0, 90.0) * 0.017453292)
+    let (ts, tc) = std.f32.sin_cos(d.sun_turn * 0.017453292)
+    s.real = true
+    if d.sun_power <= 0.0 || d.sun_height <= -3.0 {
+        // No sun at all, not even a red evening.
+        s.sun = math.Vec3.new(0.0, 1.0, 0.0)
+        s.sun_power = 0.0
+        s.shadows = 0.0
+    } else {
+        s.sun = math.Vec3.new(ts * hc, hs, tc * hc)
+        s.sun_power = d.sun_power
+    }
+    if engine.color_number(d.sky) is .Some(c) { s.sky = c }
+    s.sky_power = d.sky_power
+    s.exposure = d.exposure
+    s.fog = d.fog
+}
+
+/// Lists every entity to be drawn, and every lamp. A level with a "light" of its own is lit by that.
 pub fn Scene.draw_world(mut s: Scene, w: engine.World) {
+    if w.light is .Some(d) { s.daylight(d) }
     for id in w.all() {
         let e = w.get(id)
+        if e.lamp is .Some(l) {
+            let q = e.facing()
+            s.light(Lamp { at: e.pos.add(q.mul_vec3(l.at.mul(e.size))), color: l.color, strength: l.strength, reach: l.reach, shadows: l.shadows, cone: l.cone, way: q.mul_vec3(l.way) })
+        }
         let float = if e.bob == 0.0 { 0.0f32 } else { std.f32.sin(w.time * 2.5 + e.pos.x) * e.bob }
         let at = math.Mat4.from_scale_rotation_translation(e.size, e.facing(), e.pos.add(math.Vec3.new(0.0, float, 0.0)))
         for p in e.parts {

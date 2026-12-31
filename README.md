@@ -34,6 +34,7 @@ blood build showroom.main --release -o showroom.exe
 blood build crystal.main -o crystal.exe
 blood build dungeon.main -o dungeon.exe
 blood build cube.main -o cube.exe
+blood build ai_lab.main --release -o ai_lab.exe
 blood build studio.main --release -o editor.exe
 ```
 
@@ -85,6 +86,7 @@ Then start one, such as `.\archer.exe`. `blood test` runs every test. To give a 
 - [Making a game](docs/making-a-game.md): a new game, models, entities, physics, menus and keys
 - [Making levels](docs/editor.md): the level editor, and levels as text
 - [Exporting](docs/exporting.md): a finished game for players, locked files, crash reports and the profiler
+- [Making characters think](docs/ai.md): behaviour trees, looking ahead, and finding the way
 - [Light and graphics](docs/graphics.md): shadows, ray tracing, lamps
 - [Inside the engine](docs/inside.md): what is in which file, and the limits
 - [The Shrine Archer](games/archer/README.md): how its courtyard and enemies are made
@@ -95,6 +97,7 @@ Then start one, such as `.\archer.exe`. `blood test` runs every test. To give a 
 |---|---|
 | **The Shrine Archer** | WASD move, mouse looks, left click shoots, hold the right button to aim and draw then left click for a power shot, hold Shift to run while stamina lasts, Space jumps, C dashes, Escape opens the menu |
 | Dungeon (2D) | WASD or arrows move, Space attacks, M mutes, R restarts, Escape opens the menu |
+| AI Lab (3D) | WASD run, Shift sneaks, Space jumps, click throws a stone, V shows what the robots think, Escape opens the menu |
 | Crystal Island (3D) | W/S move, A/D or the mouse turn, Space jumps, Enter goes on to the next island, M mutes, R restarts, Escape opens the menu |
 | Cube test (speed) | Arrows or drag turn, wheel zooms, Space stops the spin, B adds 10,000 then 100,000 cubes, V shows the real speed, Escape quits |
 | Showroom (models, physics) | WASD move, Shift walks slowly, mouse looks, wheel zooms, Space jumps, Q kicks, F or click throws balls, X blast, 1 to 7 animations, T moves the sun, Escape opens the menu |
@@ -119,8 +122,7 @@ Settings and saved games are in `%APPDATA%\Blood Games\<game>`. Press Windows+R 
 Help is welcome, from a typo to a new renderer. Fork the repository, make your change on a branch, and open a pull request;
 the owner reviews it and merges it into `main`. [How to do that](CONTRIBUTING.md).
 
-Good places to start: trying it on AMD and Intel graphics cards, or on Linux with a real card and sound; lamps that
-cast shadows; Bengali, Hindi or Arabic letters; exporting games on a Mac.
+Good places to start: trying it on AMD and Intel graphics cards, or on Linux with a real card and sound; water; Bengali, Hindi or Arabic letters; exporting games on a Mac.
 
 ## Licences
 

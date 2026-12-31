@@ -1,7 +1,7 @@
 /// The editor worked by mouse and keys, as a player would.
 namespace editor.tests
 
-priv const KINDS: str = "{\"things\": [{\"kind\": \"crate\", \"look\": [{\"mesh\": \"box\"}], \"body\": {\"how\": \"solid\"}}, {\"kind\": \"barrier\", \"body\": {\"how\": \"solid\", \"size\": [2, 2, 2]}}, {\"kind\": \"spawn\"}, {\"kind\": \"ghost\"}]}"
+priv const KINDS: str = "{\"things\": [{\"kind\": \"crate\", \"look\": [{\"mesh\": \"box\"}], \"body\": {\"how\": \"solid\"}}, {\"kind\": \"barrier\", \"body\": {\"how\": \"solid\", \"size\": [2, 2, 2]}}, {\"kind\": \"spawn\"}, {\"kind\": \"ghost\"}, {\"kind\": \"torch\", \"lamp\": {\"strength\": 3}}]}"
 priv const LEVEL: str = "{\"name\": \"Test\", \"things\": [{\"kind\": \"crate\", \"at\": [0, 0, 0]}, {\"kind\": \"crate\", \"at\": [3, 0, 0], \"turn\": 45}, {\"kind\": \"barrier\", \"at\": [0, 0, 3]}, {\"kind\": \"spawn\", \"at\": [-3, 0, 0]}]}"
 priv const W: f32 = 1200.0
 priv const H: f32 = 700.0
@@ -220,5 +220,54 @@ test "closing the window asks first when there is something to lose, also while 
         let i = mouse(W * 0.5, H * 0.5 + 20.0)
         i.mouse_hit = true
         assert e.update(i) == .Close && e.unsaved
+    }
+}
+
+/// Clicks the button with this label.
+priv fn push(mut e: editor.Editor, label: str) needs { render.Host } {
+    for b in e.buttons(W, H) { if b.label == label { return click(mut e, (b.x + 4.0, b.y + 4.0), .Nothing) } }
+    assert false
+}
+
+priv fn type_in(mut e: editor.Editor, text: str) needs { render.Host } {
+    for c in std.bytes.of_str(text) { let _ = key(mut e, .Nothing, .Char(c.to_u32())) }
+    let _ = key(mut e, .Nothing, .Enter)
+}
+
+test "the light of the level and of a lamp are changed, undone and written down" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        push(mut e, "World light")
+        assert e.world.light.is_none()
+        push(mut e, "Give this level its light")
+        assert e.world.light.is_some()
+        push(mut e, "Sun height")
+        type_in(mut e, "8.5")
+        push(mut e, "Sky colour  #")
+        type_in(mut e, "ff8800")
+        let .Some(d) = e.world.light else { assert false; return }
+        assert d.sun_height == 8.5 && d.sky == "#ff8800" && e.text().contains("\"sky\": \"#ff8800\"")
+        push(mut e, "Sky colour  #")
+        type_in(mut e, "blue")
+        assert e.text().contains("#ff8800")
+        let _ = key(mut e, .Ctrl, .Char('z'))
+        assert e.text().contains("#86b4dd") && e.text().contains("8.5")
+        push(mut e, "Leave it to the game")
+        assert e.world.light.is_none() && !e.text().contains("light")
+        // A lamp has the settings of its kind until it gets its own.
+        push(mut e, "Add")
+        push(mut e, "torch")
+        click(mut e, there(e, v(-1.5, 0.0, 2.0)), .Nothing)
+        assert !e.text().contains("strength")
+        push(mut e, "Lamp strength")
+        type_in(mut e, "7")
+        push(mut e, "Lamp colour  #")
+        type_in(mut e, "00ff00")
+        push(mut e, "Lamp shadows: on")
+        let .Some(l) = e.world.get(e.world.all()[4]).lamp else { assert false; return }
+        assert l.strength == 7.0 && l.color == 0x00ff00 && !l.shadows
+        push(mut e, "Bright view")
+        assert e.bright
     }
 }

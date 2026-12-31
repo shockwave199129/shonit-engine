@@ -57,6 +57,9 @@ fn load(mut a: render.Assets) -> Art {
     let shiny = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
     a.finish(shiny, 0.0, 0.2)
     names.texture("shiny", shiny)
+    let glowing = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+    a.glow(glowing, 3.0)
+    names.texture("glowing", glowing)
     let grass = a.image(render.Image.paint(64, 64, { (x: u64, y: u64) -> u32 => if (x / 32 + y / 32) % 2 == 0 { 0x5b9a50 } else { 0x65a859 } }))
     a.finish(grass, 0.0, 0.95)
 
@@ -212,7 +215,7 @@ pub fn draw(g: Game, mut f: render.Scene) {
     g.menu.draw(mut f)
 }
 
-/// The sky and the sun. The editor uses this too.
+/// The light when the level's file has none of its own. In the editor, "World light" changes that. The editor uses this too.
 pub fn Game.light(g: Game, mut f: render.Scene) {
     f.real = true
     f.use(g.menu.settings)

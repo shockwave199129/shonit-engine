@@ -31,6 +31,10 @@ pub struct Collider {
 @derive(Copy)
 pub struct Trip { pub from: math.Vec3, pub to: math.Vec3, pub seconds: f32 }
 
+/// A lamp that goes along with an entity. `at` is inside it, and `cone` is 0 for one that shines all round.
+@derive(Copy)
+pub struct Lamp { pub color: u32, pub strength: f32, pub reach: f32, pub cone: f32, pub shadows: bool, pub at: math.Vec3, pub way: math.Vec3 }
+
 pub struct Entity {
     pub kind: str
     pub name: str = ""
@@ -44,6 +48,7 @@ pub struct Entity {
     pub parts: Vec<Part> = []
     pub body: Option<Collider> = Option.None
     pub trip: Option<Trip> = Option.None
+    pub lamp: Option<Lamp> = Option.None
     pub spin: f32 = 0.0
     pub bob: f32 = 0.0
     /// Speed each second, for movers and loose things.
@@ -98,6 +103,8 @@ pub struct World {
     /// Speed gained each second by falling.
     pub gravity: f32 = 34.0
     pub ground: bool = true
+    /// The light of the level, when its file says so.
+    pub light: Option<Daylight> = Option.None
     /// How far movers may go from the middle, or 0 for no limit.
     pub edge: f32 = 0.0
     pub time: f32 = 0.0
@@ -399,7 +406,11 @@ pub fn color_number(text: str) -> Option<u32> {
 /// Builds a level. `kinds` is the game's file of kinds. `mesh` and `texture` turn a name into the
 /// renderer's number, or 0 when there is no such thing.
 pub fn World.load(level: Level, kinds: Level, mesh: |str| -> u32, texture: |str| -> u32) -> World fails { BadLevel } {
-    let w = World { ground: level.ground }
+    let w = World { ground: level.ground, light: level.light.clone() }
+    if level.light is .Some(d) {
+        if color_number(d.sky) is .None { fail BadLevel { why: "The level's \"light\": \"${d.sky}\" is not a colour like \"#6be7ff\"." } }
+        if !(d.sun_power >= 0.0 && d.sky_power >= 0.0 && d.exposure > 0.0 && d.fog >= 0.0) { fail BadLevel { why: "The level's \"light\": \"sun_power\", \"sky_power\" and \"fog\" are 0 or more, and \"exposure\" is above 0." } }
+    }
     for n in 0..level.things.len() {
         let t = level.things[n]
         let found: Option<u64> = .None
@@ -466,6 +477,15 @@ priv fn entity_of(t: Thing, base: Thing, who: str, mesh: |str| -> u32, texture: 
         if p.to.len() == 0 { fail BadLevel { why: "$who the path's \"to\" is missing." } }
         trip = .Some(Trip { from: pos, to: three(p.to, 0.0, "$who the path's \"to\"")?, seconds: p.seconds })
     }
+    let lamp: Option<Lamp> = .None
+    if (if t.lamp is .Some(_) { t.lamp } else { base.lamp }) is .Some(l) {
+        let whose = if t.lamp is .Some(_) { who.clone() } else { shared.clone() }
+        let .Some(color) = color_number(l.color) else { fail BadLevel { why: "$whose \"${l.color}\" is not a colour like \"#6be7ff\"." } }
+        if !(l.strength >= 0.0 && l.strength <= 1000.0 && l.reach >= 0.0 && l.reach <= 500.0 && l.cone >= 0.0 && l.cone <= 150.0) {
+            fail BadLevel { why: "$whose the lamp's \"strength\" goes from 0 to 1000, \"reach\" from 0 to 500 and \"cone\" from 0 to 150." }
+        }
+        lamp = .Some(Lamp { color, strength: l.strength, reach: l.reach, cone: l.cone, shadows: l.shadows, at: three(l.at, 0.0, "$whose the lamp's \"at\"")?, way: if l.way.len() > 0 { three(l.way, 0.0, "$whose the lamp's \"way\"")? } else { math.Vec3.new(0.0, -1.0, 0.0) } })
+    }
     let tilt = three(if t.tilt.len() > 0 { t.tilt } else { base.tilt }, 0.0, "$who \"tilt\"")?.scale(0.017453292)
     let lean = math.Quat.from_rotation_y(tilt.y).mul(math.Quat.from_rotation_x(tilt.x)).mul(math.Quat.from_rotation_z(tilt.z))
     let turn = t.turn * 0.017453292
@@ -480,6 +500,7 @@ priv fn entity_of(t: Thing, base: Thing, who: str, mesh: |str| -> u32, texture: 
         parts: move parts
         body
         trip
+        lamp
         spin: (if t.spin != 0.0 { t.spin } else { base.spin }) * 0.017453292
         bob: if t.bob != 0.0 { t.bob } else { base.bob }
     }

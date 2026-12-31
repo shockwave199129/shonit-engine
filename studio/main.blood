@@ -286,7 +286,7 @@ fn show_rows(c: Choice, mut f: render.Scene) {
         if n >= c.count() { break }
         let y = TOP + k.to_f32() * ROW
         f.rect(24.0, y, f.w - 48.0, ROW - 8.0, if c.over == .Some(n) { render.rgb(0x2f7fb8) } else { render.rgba(0xffffff, 0.1) })
-        let (name, more) = if n < c.own.len() { (c.own[n].title.clone(), if c.own[n].kind == "3d" { "Your game, 3D" } else { "Your game, 2D" }) }
+        let (name, more) = if n < c.own.len() { (c.own[n].title.clone(), "${if c.own[n].example { "Example" } else { "Your game" }}, ${if c.own[n].kind == "3d" { "3D" } else { "2D" }}") }
             else if exporting { (GAMES[n - c.own.len()].1.clone(), "Example") }
             else { (LEVELS[n - c.own.len()].0.clone(), "Example, ${LEVELS[n - c.own.len()].1}") }
         f.text(name, 40.0, y + 15.0, 17.0, render.rgb(0xeef4f7))

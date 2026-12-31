@@ -11,6 +11,8 @@ struct Own {
     kind: str
     /// Its folder in `games`, and what its code calls it.
     id: str = ""
+    /// Comes with the engine.
+    example: bool = false
 }
 
 priv fn b(text: str) -> Vec<u8> { std.bytes.of_str(text) }

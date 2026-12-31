@@ -100,6 +100,7 @@ pub fn Scene.use(mut s: Scene, o: Settings) {
     s.scale = o.sharpness
     s.smooth = o.smooth
     s.shadows = if o.shadows { 45.0 } else { 0.0 }
+    s.lamp_shadows = o.shadows
     s.rays = o.rays > 0
     s.hardware = o.rays == 3
     s.bounce_count = if o.rays == 3 && o.bounce { 4 } else { 0 }

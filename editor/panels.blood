@@ -3,7 +3,7 @@ namespace editor
 
 /// What a button does.
 @derive(Copy, Eq)
-enum Act { Save, Play, Undo, Redo, Tool { t: Tool }, Snap, Unseen, List { adding: bool }, Thing { n: u64 }, Kind { n: u64 }, Field { n: u64 }, Copy, Remove, Look, SaveClose, Close, Stay }
+enum Act { Save, Play, Undo, Redo, Light, Bright, OwnLight, Shadows, Tool { t: Tool }, Snap, Unseen, List { adding: bool }, Thing { n: u64 }, Kind { n: u64 }, Field { n: u64 }, Copy, Remove, Look, SaveClose, Close, Stay }
 
 struct Button { x: f32, y: f32, w: f32, h: f32, label: str, value: str = "", act: Act, on: bool = false, dim: bool = false }
 
@@ -47,7 +47,7 @@ fn Editor.buttons(e: Editor, w: f32, h: f32) -> Vec<Button> {
         ("Move  W", 78.0, .Tool { t: .Move }, e.tool == .Move, false), ("Turn  E", 72.0, .Tool { t: .Turn }, e.tool == .Turn, false)
         ("Size  R", 70.0, .Tool { t: .Size }, e.tool == .Size, false)
         (if e.snap == 0 { "Steps: off" } else { "Steps: ${SNAPS[e.snap]} m" }, 104.0, .Snap, e.snap > 0, false)
-        ("Unseen walls", 104.0, .Unseen, e.unseen, false)
+        ("Unseen walls", 104.0, .Unseen, e.unseen, false), ("World light", 94.0, .Light, e.shows_light(), false), ("Bright view", 90.0, .Bright, e.bright, false)
     ]
     for (label, wide, act, on, dim) in tools {
         if act == .Undo || label.starts_with("Move") || act == .Snap { x += 12.0 }
@@ -70,16 +70,25 @@ fn Editor.buttons(e: Editor, w: f32, h: f32) -> Vec<Button> {
             out.push(Button { x: 8.0, y, w: LEFT - 22.0, h: ROW - 2.0, label: e.title(n), act: .Thing { n }, on: e.is_picked(n), dim: hidden })
         }
     }
-    if e.picked.len() > 0 {
+    if e.panel() {
         let left = w - RIGHT + 10.0
         let y = BAR + 44.0
         for (f, name) in e.fields() {
-            if f == 3 || f == 4 || f == 7 || f == 10 { y += 8.0 }
+            if f == 3 || f == 4 || f == 7 || f == 10 || f == 11 || f == 23 || f == 25 { y += 8.0 }
             let typed = e.typing == .Some(f)
-            let value = if typed { "${e.typed}|" } else if f == 10 { e.level.things[e.picked[0]].name.clone() } else { short(e.field(e.level, f)) }
+            let value = if typed { "${e.typed}|" } else { e.field_text(f) }
             out.push(Button { x: left, y, w: RIGHT - 20.0, h: 26.0, label: name.clone(), value: move value, act: .Field { n: f }, on: typed })
             y += 29.0
         }
+        if e.shows_light() {
+            y += 10.0
+            out.push(Button { x: left, y, w: RIGHT - 20.0, h: 28.0, label: if e.level.light is .Some(_) { "Leave it to the game" } else { "Give this level its light" }, act: .OwnLight })
+            return move out
+        }
+        if e.picked.len() == 1 { if e.lamp_of(e.level, e.picked[0]) is .Some(l) {
+            out.push(Button { x: left, y, w: RIGHT - 20.0, h: 26.0, label: if l.shadows { "Lamp shadows: on" } else { "Lamp shadows: off" }, act: .Shadows, on: l.shadows })
+            y += 29.0
+        } }
         y += 10.0
         for (label, act) in [("Copy  Ctrl+D", Act.Copy), ("Go there  F", Act.Look), ("Remove  Delete", Act.Remove)] {
             out.push(Button { x: left, y, w: RIGHT - 20.0, h: 28.0, label: label.clone(), act })
@@ -96,9 +105,12 @@ fn short(x: f32) -> str {
     "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / 100}.${if tail < 10 { "0" } else { "" }}$tail"
 }
 
+/// Whether there is anything on the right.
+fn Editor.panel(e: Editor) -> bool { e.picked.len() > 0 || e.lighting }
+
 fn Editor.over_panel(e: Editor, x: f32, y: f32, w: f32, h: f32) -> bool {
     let _ = h
-    e.asking || y < BAR || x < LEFT || (e.picked.len() > 0 && x > w - RIGHT)
+    e.asking || y < BAR || x < LEFT || (e.panel() && x > w - RIGHT)
 }
 
 /// Scrolls the list to a thing that was picked in the level.
@@ -352,6 +364,15 @@ fn Editor.act(mut e: Editor, a: Act, i: engine.Input) -> Did needs { render.Host
         .Undo => return e.go_back(false)
         .Redo => return e.go_back(true)
         .Tool { t } => e.tool = t
+        .Light => {
+            // The light of the level is there when nothing is picked.
+            e.lighting = !e.shows_light()
+            e.picked.clear()
+            e.brush = .None
+        }
+        .Bright => e.bright = !e.bright
+        .OwnLight => return e.own_light()
+        .Shadows => return e.lamp_shadows()
         .Snap => e.snap = (e.snap + 1) % SNAPS.len()
         .Unseen => e.unseen = !e.unseen
         .List { adding } => {
@@ -375,7 +396,7 @@ fn Editor.act(mut e: Editor, a: Act, i: engine.Input) -> Did needs { render.Host
             }
         }
         .Field { n } => {
-            if n == 10 { e.type_into(n) } else {
+            if is_text(n) { e.type_into(n) } else {
                 e.before = e.level.clone()
                 e.grab = .Field { n }
             }
@@ -409,7 +430,7 @@ fn Editor.drag(mut e: Editor, i: engine.Input, way: math.Vec3) -> Did needs { re
         .Ring => e.spin(within(e.handle_far(g, e.grab_at, way) - e.grab_far))
         .Grow { n } => e.grow(n, e.handle_far(g, e.grab_at, way) - e.grab_far)
         .Field { n } => {
-            let (per, step): (f32, f32) = if n == 3 || n >= 7 { (0.5, if e.snap == 0 { 0.0 } else { 5.0 }) } else { (0.02, e.step()) }
+            let (per, step) = e.feel(n)
             e.set_field(n, round_to(e.field(e.before, n) + dx * per, step))
         }
     }
@@ -527,6 +548,17 @@ fn axis_color(n: u64) -> render.Color { render.rgb([0xff5a4au32, 0x7fd858, 0x4aa
 /// Draws everything of the editor. Call it last.
 pub fn Editor.draw(e: Editor, mut f: render.Scene) {
     f.no_camera()
+    if e.bright {
+        f.sun = v(0.4, 1.0, 0.3)
+        f.sun_power = 1.6
+        f.sky = 0x9db3c6
+        f.sky_power = 1.3
+        f.exposure = 0.8
+        f.fog = 0.0
+        f.shadows = 0.0
+        f.rays = false
+        f.lamp_shadows = false
+    }
     let (w, h) = (f.w, f.h)
     let ids = e.world.all()
     for n in 0..ids.len() {
@@ -546,8 +578,40 @@ pub fn Editor.draw(e: Editor, mut f: render.Scene) {
         e.line(mut f, at, at.add(v(0.0, 1.0, 0.0)), 2.5, axis_color(1))
         if e.on_screen(at.add(v(0.0, 1.1, 0.0)), w, h) is .Some(p) { f.text(kind, p.0 + 6.0, p.1 - 10.0, 14.0, render.rgb(INK)) }
     } }
+    for n in e.picked { if n < ids.len() { e.draw_lamp(mut f, ids[n]) } }
     e.draw_handles(mut f)
     e.draw_panels(mut f)
+}
+
+/// A place on a circle, by 32nds.
+fn round_at(middle: math.Vec3, a: math.Vec3, b: math.Vec3, n: u64) -> math.Vec3 {
+    let (s, k) = std.f32.sin_cos(n.to_f32() * 6.2831855 / 32.0)
+    middle.add(a.scale(k)).add(b.scale(s))
+}
+
+/// How far a lamp shines, and how wide when it is a spotlight.
+fn Editor.draw_lamp(e: Editor, mut f: render.Scene, id: engine.EntityId) {
+    let t = e.world.get(id)
+    let .Some(l) = t.lamp else { return }
+    let c = render.rgba(0xffe08a, 0.7)
+    let q = t.facing()
+    let at = t.pos.add(q.mul_vec3(l.at.mul(t.size)))
+    if l.cone > 0.0 {
+        let half = l.cone * 0.5 * DEG
+        let (wide, far) = (std.f32.sin(half) * l.reach, std.f32.cos(half) * l.reach)
+        let way = q.mul_vec3(l.way).normalize_or_zero()
+        let end = at.add(way.scale(far))
+        let side = way.cross(if way.y.abs() > 0.99 { v(1.0, 0.0, 0.0) } else { v(0.0, 1.0, 0.0) }).normalize_or_zero()
+        let (a, b) = (side.scale(wide), side.cross(way).scale(wide))
+        for n in 0..32u64 {
+            e.line(mut f, round_at(end, a, b, n), round_at(end, a, b, n + 1), 1.5, c)
+            if n % 8 == 0 { e.line(mut f, at, round_at(end, a, b, n), 1.5, c) }
+        }
+        return
+    }
+    for (a, b) in [(v(l.reach, 0.0, 0.0), v(0.0, 0.0, l.reach)), (v(l.reach, 0.0, 0.0), v(0.0, l.reach, 0.0)), (v(0.0, 0.0, l.reach), v(0.0, l.reach, 0.0))] {
+        for n in 0..32u64 { e.line(mut f, round_at(at, a, b, n), round_at(at, a, b, n + 1), 1.2, c) }
+    }
 }
 
 fn Editor.draw_handles(e: Editor, mut f: render.Scene) {
@@ -578,9 +642,9 @@ fn Editor.draw_panels(e: Editor, mut f: render.Scene) {
     let back = render.rgba(0x10191f, 0.9)
     f.rect(0.0, 0.0, w, BAR, back)
     f.rect(0.0, BAR, LEFT, h - BAR, back)
-    if e.picked.len() > 0 {
+    if e.panel() {
         f.rect(w - RIGHT, BAR, RIGHT, h - BAR, back)
-        let title = if e.picked.len() == 1 { e.title(e.picked[0]) } else { "${e.picked.len()} things" }
+        let title = if e.shows_light() { "World light" } else if e.picked.len() == 1 { e.title(e.picked[0]) } else { "${e.picked.len()} things" }
         f.text(fitted(title, 16.0, RIGHT - 24.0), w - RIGHT + 12.0, BAR + 14.0, 16.0, render.rgb(0xffffff))
     }
     if e.asking {
@@ -607,7 +671,7 @@ fn Editor.draw_panels(e: Editor, mut f: render.Scene) {
         else if e.flying { "W A S D fly    E up    Q down    Shift faster" }
         else { "Hold the right button to look and fly with W A S D    Click picks, Ctrl+click picks more    Drag to move    F2 plays" }
     let wide = render.text_width(help, 13.0) + 24.0
-    let mid = LEFT + (w - LEFT - (if e.picked.len() > 0 { RIGHT } else { 0.0 })) * 0.5
+    let mid = LEFT + (w - LEFT - (if e.panel() { RIGHT } else { 0.0 })) * 0.5
     f.rect(mid - wide * 0.5, h - 30.0, wide, 24.0, render.rgba(0x10191f, 0.75))
     f.text(help, mid - wide * 0.5 + 12.0, h - 26.0, 13.0, render.rgb(0xb9c9d3))
     if e.note_left > 0 {

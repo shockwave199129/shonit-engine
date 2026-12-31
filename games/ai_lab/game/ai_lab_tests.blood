@@ -1,0 +1,164 @@
+/// What the robots notice, and what they do about it.
+namespace ai_lab.game.tests
+
+priv fn v(x: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, 0.0, z) }
+
+priv fn begin() -> ai_lab.game.Game needs { render.Host } {
+    let _ = render.Host.app(std.bytes.of_str("Engine tests ai lab").view_of())
+    let texts = render.read_texts(ai_lab.game.FILES) catch { render.Failed { .. } => [] }
+    let files = render.Assets.with_texts(texts)
+    ai_lab.game.create(mut files)
+}
+
+priv fn pass(mut g: ai_lab.game.Game, seconds: f32, i: engine.Input) needs { render.Host, physics.Solver } {
+    let a = render.Audio.new()
+    for _ in 0..(seconds * 60.0).to_u64() { let _ = ai_lab.game.update(mut g, i, mut a) }
+}
+
+priv fn put(mut g: ai_lab.game.Game, who: engine.EntityId, at: math.Vec3) { g.world.edit(who, { mut e => e.pos = at }) }
+
+test "nobody notices who stands still in the corner, and the guard walks its round" {
+    provide { render.Host, physics.Solver } {
+        let g = begin()
+        assert g.problem == "" && g.robots.len() == 3
+        let from = g.world.get(g.robots[0].id).pos
+        let far = 0.0f32
+        for _ in 0..40 {
+            pass(mut g, 0.5, engine.Input.new())
+            far = std.num.max<f32>(far, g.world.get(g.robots[0].id).pos.sub(from).length())
+            for r in g.robots { assert r.sure < 0.5 }
+        }
+        assert far > 5.0 && g.tries == 1 && g.robots[0].mood.now() == "walk the round" && g.robots[2].mood.now() == "look from side to side"
+    }
+}
+
+test "a guard that sees you chases and catches you, and all begins again" {
+    provide { render.Host, physics.Solver } {
+        let g = begin()
+        let .Some(me) = g.me else { assert false; return }
+        let r = g.world.get(g.robots[0].id)
+        put(mut g, me, r.pos.add(v(0.0, -4.5)))
+        g.robots[0].turn = 3.14159
+        pass(mut g, 0.6, engine.Input.new())
+        assert g.robots[0].mood.now() == "chase" && g.robots[0].mood.trail == "hunting"
+        pass(mut g, 2.5, engine.Input.new())
+        assert g.tries == 2 && g.robots[0].mood.now() != "chase"
+    }
+}
+
+test "a guard goes where a noise was, looks round, and goes back to its round" {
+    provide { render.Host, physics.Solver } {
+        let g = begin()
+        g.robots[0].heard = .Some(v(2.5, 5.0))
+        let (went, looked) = (false, false)
+        for _ in 0..240 {
+            pass(mut g, 0.05, engine.Input.new())
+            if g.robots[0].mood.now() == "go and listen" { went = true }
+            if g.robots[0].mood.now() == "look round" {
+                looked = true
+                assert g.world.get(g.robots[0].id).pos.sub(v(2.5, 5.0)).length() < 1.2
+            }
+        }
+        assert went && looked && g.robots[0].heard is .None && g.robots[0].mood.now() == "walk the round"
+    }
+}
+
+test "a stone makes a noise, running feet do, and sneaking does not" {
+    provide { render.Host, physics.Solver } {
+        for (sneak, heard) in [(false, true), (true, false)] {
+            let g = begin()
+            let .Some(me) = g.me else { assert false; return }
+            // Behind the guard, with a wall between.
+            put(mut g, me, v(-6.5, -2.0))
+            let i = engine.Input.new()
+            i.key_down(.Char('w'))
+            if sneak { i.key_down(.Shift) }
+            put(mut g, g.robots[0].id, v(-3.0, -2.5))
+            pass(mut g, 0.5, i)
+            assert (g.robots[0].heard is .Some(_)) == heard
+        }
+        let g = begin()
+        let i = engine.Input.new()
+        i.mouse_hit = true
+        pass(mut g, 0.05, i)
+        assert g.world.of_kind("stone").len() == 1
+    }
+}
+
+test "walls and boxes hide you" {
+    provide { render.Host, physics.Solver } {
+        let g = begin()
+        let .Some(me) = g.me else { assert false; return }
+        // The box in the middle room is 1.2 high and 3 wide, and the guard is on its other side.
+        put(mut g, g.robots[0].id, v(0.5, 1.2))
+        put(mut g, me, v(-6.0, 6.0))
+        g.robots[0].turn = -1.57
+        pass(mut g, 0.3, engine.Input.new())
+        assert !g.robots[0].sees
+    }
+}
+
+test "the sentinel calls the others" {
+    provide { render.Host, physics.Solver } {
+        let g = begin()
+        let .Some(me) = g.me else { assert false; return }
+        put(mut g, me, v(7.0, 5.6))
+        g.robots[2].turn = std.f32.atan2(-5.0, 4.2)
+        g.robots[2].sure = 1.0
+        g.robots[2].sees = true
+        g.robots[2].mood = engine.Mood.new()
+        put(mut g, me, v(9.8, 2.2))
+        pass(mut g, 0.3, engine.Input.new())
+        assert g.robots[2].mood.trail == "alarm"
+        assert g.robots[0].last is .Some(_) && g.robots[1].last is .Some(_)
+    }
+}
+
+test "the hunter cuts off who runs for a cell far from it, and chases who is near" {
+    provide { render.Host, physics.Solver } {
+        let g = begin()
+        for id in g.world.of_kind("cell") { if g.world.get(id).pos.sub(v(0.5, -8.6)).length() > 1.0 { g.world.remove(id) } }
+        // You have to come past it. Then it runs at you or lets you come, but does not leave.
+        for seed in 1..5u64 {
+            let luck = engine.Rng.new(seed)
+            g.pace = v(0.0, -4.0)
+            let close = g.foresee(v(-3.0, 1.2), v(-3.0, 3.0), mut luck)
+            assert close.best != 1 && close.worth[close.best] > 0.6
+            // You are faster and further from it than the last cell is, so being there first is better than running after you.
+            let far = g.foresee(v(2.0, -5.5), v(-3.0, 3.0), mut luck)
+            assert far.best != 0 && far.worth[1] > 0.3
+        }
+    }
+}
+
+test "with all the cells the door lets you out" {
+    provide { render.Host, physics.Solver } {
+        let g = begin()
+        let .Some(me) = g.me else { assert false; return }
+        g.robots.clear()
+        put(mut g, me, g.door)
+        pass(mut g, 0.1, engine.Input.new())
+        assert !g.won
+        for id in g.world.of_kind("cell") {
+            let at = g.world.get(id).pos
+            put(mut g, me, at)
+            pass(mut g, 0.1, engine.Input.new())
+        }
+        assert g.left() == 0
+        put(mut g, me, g.door)
+        pass(mut g, 0.1, engine.Input.new())
+        assert g.won
+    }
+}
+
+test "thinking ahead is quick enough for many robots" {
+    provide { render.Host, physics.Solver } {
+        let g = begin()
+        let luck = engine.Rng.new(1)
+        let since = std.perf.now_ns()
+        for _ in 0..50 { let _ = g.foresee(v(2.0, -5.5), v(-3.0, 3.0), mut luck) }
+        let us = (std.perf.now_ns() - since) / 50_000
+        // Usually far less. Test computers are slow, and tests are not built for speed.
+        assert us < 20_000
+    }
+}

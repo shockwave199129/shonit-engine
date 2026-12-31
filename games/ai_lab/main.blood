@@ -1,0 +1,8 @@
+/// The program that players start. The game itself is in the folder "game".
+namespace ai_lab
+
+pub fn main() -> u8 {
+    provide { render.Host, physics.Solver } {
+        render.play<ai_lab.game.Game>("AI Lab", 1280, 720, ai_lab.game.FILES, { mut a => ai_lab.game.create(mut a) }, { mut g, i, mut a => ai_lab.game.update(mut g, i, mut a) }, ai_lab.game.draw)
+    }
+}
