@@ -153,6 +153,10 @@ priv fn Job.built(j: Job) -> str { "finished/build/${j.game}${if windows() { ".e
 priv fn Job.key(j: Job) -> str { "games/${j.game}/release.key" }
 
 fn Job.begin(mut j: Job) needs { Files } {
+    if std.os.target_os() == 1u8 {
+        j.stage = .Failed { why: "Exporting on a Mac is not possible yet. A Windows or Linux computer can do it" }
+        return
+    }
     if Files.exists(b("games/${j.game}/package.blood").view_of()) == 0 {
         j.stage = .Failed { why: "There is no game in games/${j.game}. Keep this program in the engine's main folder" }
         return

@@ -66,3 +66,31 @@ jobs:
         run: |
           for game in archer showroom crystal dungeon cube; do blood build $game.main --release -o $game.exe; done
           blood build studio.main --release -o editor.exe
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Test
+        run: blood test
+      - name: Build the games and the editor
+        if: ${{ !cancelled() }}
+        run: |
+          for game in archer showroom crystal dungeon cube; do blood build $game.main --release -o $game; done
+          blood build studio.main --release -o shonit-editor
+      - name: Start each of them
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/try-mac.sh pictures ./archer ./showroom ./crystal ./dungeon ./cube ./shonit-editor
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-mac
+          path: pictures
+          if-no-files-found: ignore
+          retention-days: 14

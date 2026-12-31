@@ -9,7 +9,11 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "render_int.h"
+#ifdef SDL_PLATFORM_APPLE
+#include "shaders_metal.h"
+#else
 #include "shaders.h"
+#endif
 #include "font_atlas.h"
 
 #define MAX_MESHES 1024
@@ -31,8 +35,16 @@ typedef struct { SDL_GPUBuffer *vertices, *indices, *bones; uint32_t count, tree
 typedef struct { SDL_GPUTexture *image; bool pixelated; Material material; } Texture;
 // GPU memory that is replaced every frame.
 typedef struct { SDL_GPUBuffer *buffer; SDL_GPUTransferBuffer *staging; uint32_t size; } Stream;
+// A Mac takes the text of a shader. The others take it translated, for DirectX or for Vulkan.
+#ifdef SDL_PLATFORM_APPLE
+typedef struct { const char *metal; size_t metal_size; const char *entry; } Shader;
+#define SHADER(file, name) (Shader){ file##_##name##_metal, sizeof file##_##name##_metal - 1, #name }
+#define SHADER_FORMATS SDL_GPU_SHADERFORMAT_MSL
+#else
 typedef struct { const unsigned char *dxil, *spv; size_t dxil_size, spv_size; const char *entry; } Shader;
 #define SHADER(file, name) (Shader){ file##_##name##_dxil, file##_##name##_spv, sizeof file##_##name##_dxil, sizeof file##_##name##_spv, #name }
+#define SHADER_FORMATS (SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV)
+#endif
 
 static struct {
     SDL_Window *window;
@@ -88,11 +100,19 @@ static struct {
 } F;
 
 static SDL_GPUShader *load_shader_with(Shader code, bool vertex, uint32_t uniforms, uint32_t samplers, uint32_t buffers, SDL_PropertiesID props) {
+#ifndef SDL_PLATFORM_APPLE
     bool dxil = (SDL_GetGPUShaderFormats(R.gpu) & SDL_GPU_SHADERFORMAT_DXIL) != 0;
+#endif
     return SDL_CreateGPUShader(R.gpu, &(SDL_GPUShaderCreateInfo){
+#ifdef SDL_PLATFORM_APPLE
+        .code = (const Uint8 *)code.metal,
+        .code_size = code.metal_size,
+        .format = SDL_GPU_SHADERFORMAT_MSL,
+#else
         .code = dxil ? code.dxil : code.spv,
         .code_size = dxil ? code.dxil_size : code.spv_size,
         .format = dxil ? SDL_GPU_SHADERFORMAT_DXIL : SDL_GPU_SHADERFORMAT_SPIRV,
+#endif
         .entrypoint = code.entry,
         .stage = vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT,
         .num_uniform_buffers = uniforms,
@@ -186,6 +206,9 @@ static bool make_lit(SDL_GPUGraphicsPipeline *out[2][2][2], SDL_GPUShader **vs, 
 
 // For the card's own ray tracing, made when it is first wanted.
 static bool make_hard(void) {
+#ifdef SDL_PLATFORM_APPLE
+    return SDL_SetError("SDL cannot ask a Mac's ray tracing hardware yet");
+#else
     if (R.hard[0][0][0]) return true;
     SDL_PropertiesID props = SDL_CreateProperties();
     SDL_SetNumberProperty(props, SDL_PROP_GPU_SHADER_CREATE_RAY_SCENE_NUMBER, 1);
@@ -209,6 +232,7 @@ static bool make_hard(void) {
     SDL_DestroyProperties(props);
     if (!ok) SDL_SetError("%s", why);
     return ok;
+#endif
 }
 
 static bool make_pipelines(void) {
@@ -426,7 +450,7 @@ int32_t render_open(const uint8_t *title, size_t title_len, int32_t w, int32_t h
         SDL_DestroySurface(icon);
     }
 #endif
-    if (R.window) R.gpu = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV, false, NULL);
+    if (R.window) R.gpu = SDL_CreateGPUDevice(SHADER_FORMATS, false, NULL);
     if (R.gpu && !hidden) R.claimed = SDL_ClaimWindowForGPUDevice(R.gpu, R.window);
     R.vsync = true;
     if (R.gpu) {
