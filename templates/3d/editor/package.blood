@@ -1,0 +1,13 @@
+/// The level editor for this game. Players never get it.
+Package {
+    name: "mygame.editor"
+    entry: "mygame.editor.main"
+    deps: [
+        Dep { name: "mygame.game", allow_ffi: true }
+        Dep { name: "editor", allow_ffi: true }
+        Dep { name: "engine" }
+        Dep { name: "math", source: .Blood }
+        Dep { name: "physics", allow_ffi: true }
+        Dep { name: "render", allow_ffi: true }
+    ]
+}

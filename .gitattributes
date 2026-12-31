@@ -13,5 +13,6 @@
 render/vendor/** linguist-vendored
 physics/vendor/** linguist-vendored
 render/shaders.h linguist-generated
+render/shaders_metal.h linguist-generated
 render/font_atlas.h linguist-generated
 render/font_data.blood linguist-generated

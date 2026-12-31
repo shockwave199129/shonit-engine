@@ -1,0 +1,177 @@
+/// Your own games: making a new one from a starter in `templates`, and building and opening it.
+///
+/// A game made here has a `game.json` that says what it is called. A 3D one also has its own level editor in the
+/// folder `editor`, so nothing in `studio` has to know about it.
+namespace studio
+
+@derive(std.Json)
+struct Own {
+    title: str
+    /// "3d" or "2d", which is also the folder of its starter in `templates`.
+    kind: str
+    /// Its folder in `games`, and what its code calls it.
+    id: str = ""
+}
+
+priv fn b(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+/// Every game that has a `game.json`, by folder.
+fn own_games() -> Vec<Own> needs { render.Host, ship.Files } {
+    let out: Vec<Own> = []
+    for path in ship.list("games") {
+        if !path.ends_with("/game.json") { continue }
+        let id = path[0..path.len() - 10].clone()
+        if id.contains("/") { continue }
+        let read: Option<Own> = { .Some(std.json.decode<Own>(render.read_text("games/$path")?)?) } catch { _ => .None }
+        let .Some(g) = read else { continue }
+        g.id = move id
+        out.push(move g)
+    }
+    move out
+}
+
+/// Names that mean something else to Blood, to the engine or to Windows.
+const TAKEN: [str; 94] = [
+    "engine", "render", "physics", "editor", "ship", "studio", "math", "std", "templates", "main", "game", "mygame"
+    "texts", "make", "step", "show", "start", "load", "create", "update", "draw", "null", "con", "prn", "aux", "nul"
+    "com1", "com2", "com3", "com4", "lpt1", "lpt2", "lpt3", "pkg", "core", "blood", "own", "all", "assert", "break"
+    "buf", "bundle", "catch", "const", "continue", "copy", "default", "defer", "dyn", "else", "ensures", "enum"
+    "errdefer", "extern", "fail", "fails", "false", "for", "fork", "from", "impl", "layer", "let", "linear", "loop"
+    "match", "move", "mut", "namespace", "needs", "priv", "prop", "provide", "pub", "quote", "race", "recur", "region"
+    "requires", "return", "scope", "self", "service", "shareable", "simd", "struct", "test", "trait", "true", "try"
+    "type", "view", "where", "while"
+]
+
+/// What a game's folder and code are called: "Riki's 2nd Game!" is "rikis_2nd_game".
+fn id_of(title: str) -> str {
+    let out = ""
+    let gap = false
+    for c in std.bytes.of_str(title) {
+        let small = if c >= 65 && c <= 90 { c + 32 } else { c }
+        if (small >= 97 && small <= 122) || (small >= 48 && small <= 57) {
+            if gap && out.len() > 0 { out.push("_") }
+            gap = false
+            let one: Vec<u8> = [small]
+            out.push(std.text.from_utf8_lossy(one.view_of()))
+        } else if small != 39 { gap = true }
+    }
+    if out.len() == 0 { return "" }
+    let first = std.bytes.of_str(out)[0]
+    if first >= 48 && first <= 57 { out = "game_$out" }
+    // One letter could be the same as a name inside the code.
+    if out.len() < 3 { return "${out}_game" }
+    for t in TAKEN { if t == out { return "${out}_game" } }
+    move out
+}
+
+/// Only what can also be the name of a file and stand in the code as it is.
+fn only_good(text: str) -> str {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(text) {
+        if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 32 || c == 33 || c == 39 || c == 45 || c == 95 { out.push(c) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Why there can be no new game with this title, or nothing.
+fn why_no_game(title: str) -> str needs { ship.Files } {
+    let name = title.trim()
+    if name.len() == 0 { return "Give your game a name" }
+    if name.len() > 40 { return "That name is too long" }
+    if only_good(name) != name { return "Use English letters, numbers, spaces, and - _ ' ! only" }
+    let id = id_of(name)
+    if id.len() == 0 { return "Use at least one letter or number" }
+    for no in ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "lpt1", "lpt2", "lpt3"] { if id == "${no}_game" && name.len() == no.len() { return "Windows keeps that name for itself" } }
+    if ship.Files.exists(b("games/$id").view_of()) == 1 { return "There is a game in games/$id already" }
+    ""
+}
+
+/// A file of the starter as it is in the new game.
+fn made_own(text: str, title: str, id: str) -> str { text.replace("My Game", title).replace("mygame", id) }
+
+/// Makes a new game out of the starter for its kind. Returns the game, or why it could not be made.
+fn new_game(title: str, kind: str) -> (Option<Own>, str) needs { render.Host, ship.Files } {
+    let name = title.trim().clone()
+    let why = why_no_game(name)
+    if why.len() > 0 { return (.None, why) }
+    let id = id_of(name)
+    let files = ship.list("templates/$kind")
+    if files.len() == 0 { return (.None, "There is no starter in templates/$kind. Keep this program in the engine's main folder") }
+    // The file that makes it a game comes last, so that half a game is never listed.
+    let ordered: Vec<str> = []
+    for f in files { if f != "game.json" { ordered.push(f.clone()) } }
+    ordered.push("game.json")
+    for f in ordered {
+        let text = render.read_text("templates/$kind/$f") catch { render.Failed { why } => return (.None, why) }
+        let to = "games/$id/$f"
+        let parts: Vec<str> = []
+        for p in to.split("/") { parts.push(p.clone()) }
+        let folder = std.text.join(parts.view_of()[0..parts.len() - 1].to_vec(), "/")
+        if ship.Files.folder(b(folder).view_of()) == 0 || ship.Files.write(b(to).view_of(), b(made_own(text, name, id)).view_of()) == 0 {
+            return (.None, "$to could not be written: ${ship.why_not()}")
+        }
+    }
+    (.Some(Own { title: move name, kind: kind.clone(), id: move id }), "")
+}
+
+@derive(Copy, Eq)
+enum Step { Begin, Building, Ready, Failed }
+
+/// Builds a game with its newest code, then opens it: a 3D one in its level editor, a 2D one as it is.
+struct Opening {
+    own: Own
+    step: Step = .Begin
+    /// What went wrong, and the end of what the compiler said.
+    why: str = ""
+    details: str = ""
+}
+
+fn Opening.new(own: Own) -> Opening { Opening { own: own.clone() } }
+
+fn Opening.edits(o: Opening) -> bool { o.own.kind == "3d" }
+
+fn Opening.over(o: Opening) -> bool { o.step == .Ready || o.step == .Failed }
+
+fn Opening.program(o: Opening) -> str { "finished/play/${o.own.id}${if o.edits() { "-editor" } else { "" }}${if ship.windows() { ".exe" } else { "" }}" }
+
+fn Opening.fail_with(mut o: Opening, why: str) {
+    o.why = why.clone()
+    o.step = .Failed
+}
+
+fn Opening.now(o: Opening) -> str {
+    match o.step {
+        .Begin | .Building => "Building ${o.own.title}. The first time can take a minute or two."
+        .Ready => "${o.own.title} is open"
+        .Failed => o.why.clone()
+    }
+}
+
+/// Does the next bit of work.
+fn Opening.go_on(mut o: Opening) needs { ship.Files } {
+    if o.step == .Begin {
+        if ship.Files.folder(b("finished/play").view_of()) == 0 {
+            o.fail_with("The folder finished/play could not be made: ${ship.why_not()}")
+            return
+        }
+        // Windows looks for SDL beside the program. While another game is running, the one that is there stays.
+        if ship.windows() && ship.Files.copy(b("SDL3.dll").view_of(), b("finished/play/SDL3.dll").view_of()) == 0 && ship.Files.exists(b("finished/play/SDL3.dll").view_of()) == 0 {
+            o.fail_with("SDL3.dll could not be copied: ${ship.why_not()}")
+            return
+        }
+        let main = if o.edits() { "${o.own.id}.editor.main" } else { "${o.own.id}.main" }
+        if ship.start_build(main, o.program()) { o.step = .Building } else { o.fail_with("Blood could not be started, so it may not be installed") }
+        return
+    }
+    if o.step != .Building { return }
+    let code = ship.Files.poll()
+    if code < 0 { return }
+    if code > 0 {
+        let buf: Vec<u8> = Vec.filled<u8>(3000, 0u8)
+        let n = ship.Files.said(mut buf.view_of_mut()).to_u64()
+        o.details = std.text.from_utf8_lossy(buf.view_of()[0..n])
+        o.fail_with("${o.own.title} could not be built. Its code may have a mistake, or it is still running")
+        return
+    }
+    if ship.Files.launch(b(o.program()).view_of()) == 0 { o.fail_with("It could not be started: ${ship.why_not()}") } else { o.step = .Ready }
+}

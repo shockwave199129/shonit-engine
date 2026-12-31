@@ -1,0 +1,64 @@
+/// Making new games, as far as nothing is written.
+namespace studio.tests
+
+test "a title becomes a name for the folder and the code" {
+    for (title, id) in [("Space Cats", "space_cats"), ("Riki's 2nd Game!", "rikis_2nd_game"), ("  My--Game  ", "my_game"), ("3 Pigs", "game_3_pigs"), ("Match", "match_game"), ("Region", "region_game"), ("Engine", "engine_game"), ("X", "x_game"), ("!!", "")] { assert studio.id_of(title) == id }
+}
+
+test "titles that cannot be are refused, with a reason" {
+    provide { render.Host, ship.Files } {
+        for title in ["", "   ", "../up", "a\"b", "a$$b", "a\\b", "!!", "Con", "Dungeon", "A title that is much too long for anything at all"] { assert studio.why_no_game(title).len() > 0 }
+        for title in ["Space Cats", "Riki's 2nd Game!", "Con Air"] { assert studio.why_no_game(title) == "" }
+        let (made, why) = studio.new_game("Dungeon", "3d")
+        assert made.is_none() && why.contains("already")
+    }
+}
+
+test "nothing of the starter's own name is left in a new game" {
+    provide { render.Host, ship.Files } {
+        for kind in ["3d", "2d"] {
+            let files = ship.list("templates/$kind")
+            assert files.contains("game.json") && files.contains("package.blood") && files.contains("main.blood") && files.contains("README.md")
+            for f in files {
+                let text = render.read_text("templates/$kind/$f") catch { render.Failed { .. } => "My Game" }
+                let own = studio.made_own(text, "Space Cats", "space_cats")
+                assert !own.contains("My Game") && !own.contains("mygame")
+            }
+        }
+    }
+}
+
+priv fn click(x: f32, y: f32) -> engine.Input {
+    let i = engine.Input.new()
+    i.view_w = 600.0
+    i.view_h = 540.0
+    i.mouse_x = x
+    i.mouse_y = y
+    i.mouse_hit = true
+    move i
+}
+
+test "the first window goes to a new game and back, and says what is missing" {
+    provide { render.Host, ship.Files } {
+        let c = studio.Choice {}
+        let _ = studio.choose(mut c, click(100.0, 500.0))
+        assert c.page == .New
+        let _ = studio.choose(mut c, click(500.0, 500.0))
+        assert c.page == .New && c.why.len() > 0
+        let _ = studio.choose(mut c, click(500.0, 200.0))
+        assert c.flat
+        let key = click(0.0, 0.0)
+        key.mouse_hit = false
+        key.key_down(.Char('d'))
+        let _ = studio.choose(mut c, key)
+        assert c.name == "d" && c.why == ""
+        let _ = studio.choose(mut c, click(100.0, 500.0))
+        assert c.page == .Open
+        let _ = studio.choose(mut c, click(500.0, 500.0))
+        assert c.page == .Export
+        let _ = studio.choose(mut c, click(300.0, 500.0))
+        assert c.page == .Open && c.picked.is_none()
+        assert studio.choose(mut c, click(300.0, 100.0)) is .Quit
+        assert c.picked == .Some(0u64)
+    }
+}

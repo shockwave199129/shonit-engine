@@ -2,6 +2,8 @@
 
 ## Next
 
+- Shonit Editor has "New game": type a name, choose 3D or 2D, and a small game that works opens, ready to be changed
+- Your own games are in the editor's list, and are built with their newest code when they are opened
 - The engine, its games and the editor run on Macs with Apple processors, drawn with Metal. Exporting on a Mac does not work yet
 
 ## 0.2.0

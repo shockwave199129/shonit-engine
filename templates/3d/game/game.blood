@@ -1,0 +1,268 @@
+/// My Game: collect every coin, then run to the flag.
+///
+/// Where to change what:
+///   what is in the level     Shonit Editor, or levels/level1.json
+///   what a thing is like     things.json
+///   what happens in the game "update" below
+///   what is written on top   "draw" below
+namespace mygame.game
+
+/// First what each kind of thing is like, then the level.
+pub const FILES: [str; 2] = ["games/mygame/things.json", "games/mygame/levels/level1.json"]
+
+// Change these and build again to see what they do.
+const SPEED: f32 = 6.0
+const JUMP: f32 = 8.5
+const BOUNCE: f32 = 15.0
+const GRAVITY: f32 = 20.0
+
+/// Everything that is loaded once: shapes, pictures, models and sounds.
+pub struct Art { pub names: render.Library, white: render.TextureId, grass: render.TextureId, floor: render.MeshId, jump: render.SoundId, coin: render.SoundId, spring: render.SoundId, won: render.SoundId }
+
+pub struct Game {
+    pub art: Art
+    texts: Vec<str>
+    /// What is wrong with a file, or nothing.
+    problem: str = ""
+    pub world: engine.World = engine.World.new()
+    me: Option<engine.EntityId> = Option.None
+    /// Where the player began, to come back to after a fall.
+    home: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    coins: u64 = 0
+    won: bool = false
+    /// Where the camera looks, in radians.
+    yaw: f32 = 0.0
+    pitch: f32 = 0.35
+    pub menu: render.GameMenu
+}
+
+// ---- Loading ----
+
+fn load(mut a: render.Assets) -> Art {
+    // The shapes that things.json can name. They stand on the ground, so they are moved up by half.
+    let names = render.Library.new()
+    let box = render.MeshData.box(1.0, 1.0, 1.0)
+    box.shift(0.0, 0.5, 0.0)
+    names.mesh("box", a.mesh(move box))
+    let ball = render.MeshData.ball(0.5, 24)
+    ball.shift(0.0, 0.5, 0.0)
+    names.mesh("ball", a.mesh(move ball))
+    names.mesh("tube", a.mesh(render.MeshData.tube(0.5, 0.5, 1.0, 24)))
+    names.mesh("cone", a.mesh(render.MeshData.tube(0.5, 0.0, 1.0, 24)))
+
+    // Pictures made in code. A file works too: a.image_file("games/mygame/models/wood.png")
+    let white = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+    a.finish(white, 0.0, 0.7)
+    names.texture("white", white)
+    let shiny = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+    a.finish(shiny, 0.0, 0.2)
+    names.texture("shiny", shiny)
+    let grass = a.image(render.Image.paint(64, 64, { (x: u64, y: u64) -> u32 => if (x / 32 + y / 32) % 2 == 0 { 0x5b9a50 } else { 0x65a859 } }))
+    a.finish(grass, 0.0, 0.95)
+
+    Art {
+        names: move names, white, grass
+        floor: a.mesh(render.MeshData.floor(80.0, 20.0))
+        // Sounds made in code. A file works too: a.sound_file("games/mygame/models/jump.ogg")
+        jump: a.sound(render.SoundData.make(0.2, { t => render.tone(280.0 + t * 900.0, t) * render.fade(0.07, t) * 0.3 }))
+        coin: a.sound(render.SoundData.make(0.4, { t => render.tone(if t < 0.07 { 988.0 } else { 1319.0 }, t) * render.fade(0.09, t) * 0.35 }))
+        spring: a.sound(render.SoundData.make(0.4, { t => render.tone(180.0 + t * 1400.0, t) * render.fade(0.12, t) * 0.35 }))
+        won: a.sound(render.SoundData.make(1.2, { t => render.tone(if t < 0.15 { 523.0 } else if t < 0.3 { 659.0 } else if t < 0.45 { 784.0 } else { 1047.0 }, t) * render.fade(0.4, t) * 0.35 }))
+    }
+}
+
+/// Loads everything and starts the game.
+pub fn create(mut a: render.Assets) -> Game needs { render.Host } {
+    let menu = render.GameMenu.new(true)
+    menu.let_change([
+        engine.Control.new("Forwards", .Char('w'), .PadUp), engine.Control.new("Left", .Char('a'), .PadLeft)
+        engine.Control.new("Backwards", .Char('s'), .PadDown), engine.Control.new("Right", .Char('d'), .PadRight)
+        engine.Control.new("Jump", .Space, .PadA)
+    ])
+    start(load(mut a), a.texts(), move menu)
+}
+
+/// A new game from the texts of the files. When one has a mistake, the game shows it instead.
+fn start(move art: Art, move texts: Vec<str>, move menu: render.GameMenu) -> Game {
+    let g = Game { art: move art, texts: move texts, menu: move menu }
+    g.build() catch { engine.BadLevel { why } => { g.problem = move why } }
+    move g
+}
+
+fn Game.build(mut g: Game) fails { engine.BadLevel } {
+    let w = g.art.names.build(g.texts[1], g.texts[0])?
+    let starts = w.of_kind("start")
+    if starts.len() != 1 { fail engine.BadLevel { why: "There must be exactly one \"start\", where the player begins." } }
+    w.gravity = GRAVITY
+    g.me = .Some(starts[0])
+    g.home = w.get(starts[0]).pos
+    g.yaw = w.get(starts[0]).turn
+    g.world = move w
+}
+
+fn Game.restart(mut g: Game) { g = start(g.art.clone(), g.texts.clone(), g.menu.clone()) }
+
+/// Where the player's feet are.
+pub fn Game.feet(g: Game) -> math.Vec3 {
+    let .Some(me) = g.me else { return math.Vec3.ZERO }
+    g.world.get(me).pos
+}
+
+// ---- What happens, 60 times a second ----
+
+pub fn update(mut g: Game, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host, physics.Solver } {
+    match g.menu.update(i) {
+        .Nothing => {}
+        .Save { slot } => g.save(slot)
+        .Load { slot } => g.load_saved(slot)
+        .Restart => g.restart()
+        .Quit => return .Quit
+    }
+    a.use(g.menu.settings)
+    // A file that is saved while the game runs counts at once.
+    for n in 0..g.texts.len() {
+        if i.new_text(n) is .Some(text) {
+            g.texts[n] = move text
+            g.restart()
+        }
+    }
+    if g.menu.open { return .Continue }
+    let i = g.menu.controls.translate(i)
+    let .Some(me) = g.me else { return .Continue }
+
+    // The mouse or the right stick looks round.
+    let fast = g.menu.settings.look_speed
+    g.yaw -= (i.mouse_dx * 0.0028 + i.look_x * 0.045) * fast
+    let up = if g.menu.settings.flip_look { 0.0 - fast } else { fast }
+    g.pitch = std.num.clamp<f32>(g.pitch + (i.mouse_dy * 0.0025 + i.look_y * 0.03) * up, -0.2, 1.2)
+
+    // Forwards is away from the camera.
+    let (x, y) = i.walk()
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let (vx, vz) = ((c * x + s * y) * SPEED, (c * y - s * x) * SPEED)
+    let jump = g.world.get(me).grounded && (i.pressed(.Space) || i.pressed(.PadA))
+    if jump { a.play(g.art.jump) }
+    g.world.edit(me, { mut e =>
+        e.vel = math.Vec3.new(vx, if jump { JUMP } else { e.vel.y }, vz)
+        if x != 0.0 || y != 0.0 { e.turn = std.f32.atan2(vx, vz) }
+    })
+    physics.step(mut g.world)
+
+    // What the player touches. For a new kind of thing, add it to things.json and say here what it does.
+    for id in g.world.touched_by(me) {
+        let kind = g.world.get(id).kind.clone()
+        if kind == "coin" {
+            g.world.remove(id)
+            g.coins += 1
+            a.play(g.art.coin)
+        }
+        if kind == "spring" {
+            g.world.edit(me, { mut e => e.vel.y = BOUNCE })
+            a.play(g.art.spring)
+        }
+        if kind == "flag" && g.left() == 0 && !g.won {
+            g.won = true
+            a.play(g.art.won)
+        }
+    }
+    // Back to the start after a fall.
+    if g.feet().y < -10.0 {
+        let home = g.home
+        g.world.edit(me, { mut e =>
+            e.pos = home
+            e.vel = math.Vec3.ZERO
+        })
+    }
+    .Continue
+}
+
+/// How many coins are still there.
+pub fn Game.left(g: Game) -> u64 { g.world.of_kind("coin").len() }
+
+// ---- What is seen ----
+
+pub fn draw(g: Game, mut f: render.Scene) {
+    if g.me is .None {
+        f.sky = 0x1d3140
+        f.text("This level has a mistake", 40.0, 84.0, 30.0, render.rgb(0xffffff))
+        f.text(g.problem, 40.0, 140.0, 18.0, render.rgb(0xffb4a8))
+        f.text("Fix the file and save it. The level starts by itself.", 40.0, 240.0, 16.0, render.rgb(0xa9d8f0))
+        return
+    }
+    g.light(mut f)
+    // The camera stays behind the player.
+    let p = g.feet()
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let (ps, pc) = std.f32.sin_cos(g.pitch)
+    f.hold_mouse = !g.menu.open
+    f.target = math.Vec3.new(p.x, p.y + 1.2, p.z)
+    let eye = f.target.add(math.Vec3.new(s * pc, ps, c * pc).scale(7.0))
+    f.eye = math.Vec3.new(eye.x, std.num.max<f32>(eye.y, 0.3), eye.z)
+    g.draw_level(mut f)
+
+    let left = g.left()
+    f.rect(16.0, 16.0, 210.0, 38.0, render.rgba(0x10202c, 0.65))
+    f.text(if left > 0 { "Coins left: $left" } else { "Run to the flag!" }, 30.0, 24.0, 18.0, render.rgb(0xffffff))
+    if g.won {
+        f.rect(0.0, f.h * 0.35, f.w, 100.0, render.rgba(0x10202c, 0.75))
+        f.text_middle("You did it!", f.h * 0.35 + 30.0, 34.0, render.rgb(0xffffff))
+    }
+    if !g.menu.open { f.text("WASD move   mouse look   Space jump   F5 save   F9 load   Esc menu", 18.0, f.h - 28.0, 14.0, render.rgb(0x17303f)) }
+    if g.menu.settings.show_fps { f.text("${f.fps} fps", f.w - 80.0, 16.0, 14.0, render.rgb(0x17303f)) }
+    g.menu.draw(mut f)
+}
+
+/// The sky and the sun. The editor uses this too.
+pub fn Game.light(g: Game, mut f: render.Scene) {
+    f.real = true
+    f.use(g.menu.settings)
+    f.sky = 0x86b4dd
+    f.sun = math.Vec3.new(0.5, 0.9, 0.35)
+}
+
+/// The ground and everything on it. The editor uses this too.
+pub fn Game.draw_level(g: Game, mut f: render.Scene) {
+    if g.world.ground { f.draw(g.art.floor, g.art.grass, math.Mat4.IDENTITY, 0xffffff) }
+    f.draw_world(g.world)
+}
+
+// ---- Saved games ----
+
+/// What a saved game holds. Whatever you add to the game and want to keep belongs in here.
+@derive(std.Json)
+struct Save { world: engine.SavedWorld, coins: u64, won: bool, yaw: f32, pitch: f32 }
+
+fn Game.save(mut g: Game, slot: u64) needs { render.Host } {
+    if g.me is .None { return }
+    let text = std.json.encode(Save { world: g.world.save(), coins: g.coins, won: g.won, yaw: g.yaw, pitch: g.pitch })
+    g.menu.save(slot, "${g.coins} coins", text)
+}
+
+fn Game.load_saved(mut g: Game, slot: u64) needs { render.Host } {
+    // When the newest makes no sense, the one before it is tried.
+    for spare in [false, true] {
+        let .Some(text) = g.menu.load(slot, spare) else { continue }
+        let read: Option<Save> = { .Some(std.json.decode<Save>(text)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(old) = read else { continue }
+        g.restart()
+        g.world.restore(old.world)
+        g.coins = old.coins
+        g.won = old.won
+        g.yaw = old.yaw
+        g.pitch = old.pitch
+        g.menu.say("Loaded")
+        return
+    }
+    g.menu.say("There is no saved game here")
+}
+
+// ---- For the editor ----
+
+/// Starts a level that is not from the file.
+pub fn Game.try_level(mut g: Game, text: str) {
+    g.texts[1] = text.clone()
+    g.restart()
+}
+
+/// Shows a world as it is.
+pub fn Game.look_at(mut g: Game, world: engine.World) { g.world = world.clone() }

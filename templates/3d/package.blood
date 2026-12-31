@@ -1,0 +1,12 @@
+/// The program that players start.
+Package {
+    name: "mygame"
+    entry: "mygame.main"
+    deps: [
+        Dep { name: "mygame.game", allow_ffi: true }
+        Dep { name: "engine" }
+        Dep { name: "math", source: .Blood }
+        Dep { name: "physics", allow_ffi: true }
+        Dep { name: "render", allow_ffi: true }
+    ]
+}

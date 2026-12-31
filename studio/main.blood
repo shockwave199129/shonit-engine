@@ -1,7 +1,8 @@
 /// Makes levels for the games in this folder. First it asks which level, then that opens as the game
 /// itself would draw it. F2 plays the level and comes back again.
 ///
-/// To add a game: write a file like `showroom.blood`, then add it to `LEVELS` and `open_level` here.
+/// Your own games begin with "New game", and nothing has to be added here for them: see `own_games.blood`. The
+/// examples are listed here, each with a file like `showroom.blood`.
 namespace studio
 
 const LEVELS: [(str, str); 4] = [
@@ -21,24 +22,70 @@ const GAMES: [(str, str); 5] = [
     ("archer", "The Shrine Archer"), ("crystal", "Crystal Island"), ("showroom", "Showroom"), ("dungeon", "Dungeon"), ("cube", "Cube test")
 ]
 
-/// The first window: which level to open, or which game to export.
-struct Choice { exporting: bool = false, picked: Option<u64> = Option.None, over: Option<u64> = Option.None, tab: bool = false, job: Option<ship.Job> = Option.None }
+/// What the first window shows.
+@derive(Copy, Eq)
+enum Page { Open, Export, New }
+
+/// The first window: which level to open, which game to export, or a new game.
+struct Choice {
+    page: Page = .Open
+    /// Your own games, which come before the examples.
+    own: Vec<Own> = []
+    /// The example level to open when the window closes.
+    picked: Option<u64> = Option.None
+    /// The row and the button (0 left, 1 right) under the mouse.
+    over: Option<u64> = Option.None
+    button: Option<u64> = Option.None
+    /// How many rows are above the window.
+    first: u64 = 0
+    job: Option<ship.Job> = Option.None
+    opening: Option<Opening> = Option.None
+    /// A new game's name and kind, and what is wrong with them.
+    name: str = ""
+    flat: bool = false
+    why: str = ""
+}
 
 const TOP: f32 = 84.0
 const ROW: f32 = 58.0
 
-fn Choice.count(c: Choice) -> u64 { if c.job is .Some(_) { 0 } else if c.exporting { GAMES.len() } else { LEVELS.len() } }
+fn Choice.count(c: Choice) -> u64 { c.own.len() + (if c.page == .Export { GAMES.len() } else { LEVELS.len() }) }
 
-/// The button at the bottom.
-fn on_button(i: engine.Input) -> bool { i.mouse_x > 24.0 && i.mouse_x < i.view_w - 24.0 && i.mouse_y > i.view_h - 58.0 && i.mouse_y < i.view_h - 16.0 }
+/// How many rows fit above the buttons.
+fn fits(h: f32) -> u64 { std.num.max<f32>((h - TOP - 74.0) / ROW, 1.0).to_u64() }
 
-fn choose(mut c: Choice, i: engine.Input) -> engine.Next needs { ship.Files } {
-    c.tab = on_button(i)
+fn inside(i: engine.Input, x: f32, y: f32, w: f32, h: f32) -> bool { i.mouse_x >= x && i.mouse_x < x + w && i.mouse_y >= y && i.mouse_y < y + h }
+
+/// The words on the two buttons at the bottom. The left one may be missing.
+fn Choice.buttons(c: Choice) -> (str, str) {
+    if c.opening is .Some(o) { return ("", if o.over() { "Back" } else { "Stop" }) }
+    if c.job is .Some(j) { return ("", if j.stage is .Done { .. } { "Open the folder" } else if j.over() { "Back" } else { "Stop" }) }
+    match c.page {
+        .Open => ("New game", "Export a game")
+        .Export => ("", "Back")
+        .New => ("Back", "Create it")
+    }
+}
+
+/// Where a button is: left, width.
+fn button_at(c: Choice, right: bool, w: f32) -> (f32, f32) {
+    let half = (w - 60.0) / 2.0
+    if c.buttons().0.len() == 0 { (24.0, w - 48.0) } else if right { (36.0 + half, half) } else { (24.0, half) }
+}
+
+fn choose(mut c: Choice, i: engine.Input) -> engine.Next needs { render.Host, ship.Files } {
+    c.button = .None
+    c.over = .None
+    for right in [false, true] {
+        let (x, w) = button_at(c, right, i.view_w)
+        if inside(i, x, i.view_h - 58.0, w, 42.0) { c.button = .Some(if right { 1 } else { 0 }) }
+    }
+    let hit: Option<u64> = if i.mouse_hit { c.button } else { .None }
+    let leaves = i.pressed(.Escape) || hit == .Some(1u64)
     if c.job is .Some(j) {
         let job = j.clone()
         let over = job.over()
         if !over { job.step() }
-        let leaves = i.pressed(.Escape) || (i.mouse_hit && c.tab)
         c.job = .Some(job.clone())
         if leaves && over {
             if job.stage is .Done { .. } { if !i.pressed(.Escape) { job.show() } }
@@ -49,25 +96,49 @@ fn choose(mut c: Choice, i: engine.Input) -> engine.Next needs { ship.Files } {
         }
         return .Continue
     }
-    if i.pressed(.Escape) {
-        if !c.exporting { return .Quit }
-        c.exporting = false
+    if c.opening is .Some(o) {
+        let work = o.clone()
+        if leaves {
+            if !work.over() { ship.Files.stop() }
+            c.opening = .None
+            return .Continue
+        }
+        work.go_on()
+        let ready = work.step == .Ready
+        c.opening = .Some(move work)
+        // The game or its editor is a window of its own now.
+        return if ready { .Quit } else { .Continue }
+    }
+    if c.page == .New { return c.write_name(i, hit) }
+    if i.pressed(.Escape) || (c.page == .Export && leaves) {
+        if c.page == .Open { return .Quit }
+        c.turn_to(.Open)
         return .Continue
     }
-    if i.mouse_hit && c.tab {
-        c.exporting = !c.exporting
+    if hit is .Some(n) {
+        c.turn_to(if n == 0 { .New } else { .Export })
         return .Continue
     }
-    c.over = .None
-    let hit: Option<u64> = .None
-    for n in 0..c.count() {
-        let y = TOP + n.to_f32() * ROW
-        if i.mouse_x > 24.0 && i.mouse_x < i.view_w - 24.0 && i.mouse_y >= y && i.mouse_y < y + ROW - 8.0 { c.over = .Some(n) }
-        if i.pressed(.Char(49u32 + n.to_u32())) { hit = .Some(n) }
+    let room = fits(i.view_h)
+    let last = if c.count() > room { c.count() - room } else { 0 }
+    if i.wheel < 0.0 || i.pressed(.Down) { c.first += 1 }
+    if (i.wheel > 0.0 || i.pressed(.Up)) && c.first > 0 { c.first -= 1 }
+    c.first = std.num.min<u64>(c.first, last)
+    let chosen: Option<u64> = .None
+    for k in 0..std.num.min<u64>(room, c.count()) {
+        let n = c.first + k
+        if inside(i, 24.0, TOP + k.to_f32() * ROW, i.view_w - 48.0, ROW - 8.0) { c.over = .Some(n) }
+        if k < 9 && i.pressed(.Char(49u32 + k.to_u32())) { chosen = .Some(n) }
     }
-    if i.mouse_hit { hit = c.over }
-    let .Some(n) = hit else { return .Continue }
-    if c.exporting {
+    if i.mouse_hit { chosen = c.over }
+    let .Some(n) = chosen else { return .Continue }
+    if n < c.own.len() {
+        let g = c.own[n].clone()
+        if c.page == .Export { c.job = .Some(ship.Job.new(g.id, g.title)) } else { c.opening = .Some(Opening.new(g)) }
+        return .Continue
+    }
+    let n = n - c.own.len()
+    if c.page == .Export {
         c.job = .Some(ship.Job.new(GAMES[n].0, GAMES[n].1))
         return .Continue
     }
@@ -75,9 +146,44 @@ fn choose(mut c: Choice, i: engine.Input) -> engine.Next needs { ship.Files } {
     .Quit
 }
 
-fn button(mut f: render.Scene, text: str, on: bool) {
-    f.rect(24.0, f.h - 58.0, f.w - 48.0, 42.0, if on { render.rgb(0x2f7fb8) } else { render.rgba(0xffffff, 0.16) })
-    f.text_middle(text, f.h - 47.0, 16.0, render.rgb(0xffffff))
+fn Choice.turn_to(mut c: Choice, page: Page) {
+    c.page = page
+    c.first = 0
+    c.why = ""
+}
+
+/// The page for a new game.
+fn Choice.write_name(mut c: Choice, i: engine.Input, hit: Option<u64>) -> engine.Next needs { render.Host, ship.Files } {
+    if i.pressed(.Escape) || hit == .Some(0u64) {
+        c.turn_to(.Open)
+        return .Continue
+    }
+    let typed = only_good(i.typed())
+    if i.pressed(.Backspace) && c.name.len() > 0 { c.name = c.name[0..c.name.len() - 1].clone() }
+    if c.name.len() + typed.len() <= 40 { c.name.push(typed) }
+    if typed.len() > 0 || i.pressed(.Backspace) { c.why = "" }
+    let half = (i.view_w - 60.0) / 2.0
+    for flat in [false, true] { if i.mouse_hit && inside(i, if flat { 36.0 + half } else { 24.0 }, KINDS, half, 132.0) { c.flat = flat } }
+    if i.pressed(.Tab) || i.pressed(.Left) || i.pressed(.Right) { c.flat = !c.flat }
+    if i.pressed(.Enter) || hit == .Some(1u64) {
+        let (made, why) = new_game(c.name, if c.flat { "2d" } else { "3d" })
+        c.why = move why
+        if made is .Some(g) {
+            c.opening = .Some(Opening.new(g))
+            c.own = own_games()
+            c.name = ""
+            c.turn_to(.Open)
+        }
+    }
+    .Continue
+}
+
+/// Where the two kinds of game are on the page for a new one.
+const KINDS: f32 = 186.0
+
+fn button(mut f: render.Scene, text: str, x: f32, w: f32, on: bool) {
+    f.rect(x, f.h - 58.0, w, 42.0, if on { render.rgb(0x2f7fb8) } else { render.rgba(0xffffff, 0.16) })
+    f.text(text, x + (w - render.text_width(text, 16.0)) * 0.5, f.h - 47.0, 16.0, render.rgb(0xffffff))
 }
 
 /// Writes a long text in lines that fit. Returns where the next one goes.
@@ -106,54 +212,109 @@ fn show_job(j: ship.Job, mut f: render.Scene) {
     f.text(if done { "${j.title} is ready" } else if failed { "That did not work" } else { "Exporting ${j.title}" }, 24.0, 28.0, 28.0, render.rgb(0xffffff))
     let y = lines(mut f, j.now(), 24.0, 84.0, 16.0, f.w - 48.0, render.rgb(if failed { 0xffb4a8 } else { 0xeef4f7 }))
     if done { let _ = lines(mut f, "${j.files} files are locked in game.shonit. ${j.give()}", 24.0, y + 12.0, 15.0, f.w - 48.0, render.rgb(0xa9bcc8)) }
-    if j.details.len() > 0 {
-        // The end of what the compiler said, as much as fits.
-        let from = if j.details.len() > 900 { j.details.len() - 900 } else { 0 }
-        let end = std.text.from_utf8_lossy(std.bytes.of_str(j.details).view_of()[from..j.details.len()])
-        let _ = lines(mut f, end, 24.0, y + 12.0, 12.0, f.w - 48.0, render.rgb(0xa9bcc8))
+    show_details(j.details, mut f, y + 12.0)
+    if !done && !failed { show_busy(mut f, y + 20.0) }
+}
+
+/// The end of what the compiler said, as much as fits.
+fn show_details(all: str, mut f: render.Scene, y: f32) {
+    if all.len() == 0 { return }
+    let from = if all.len() > 900 { all.len() - 900 } else { 0 }
+    let end = std.text.from_utf8_lossy(std.bytes.of_str(all).view_of()[from..all.len()])
+    let _ = lines(mut f, end, 24.0, y, 12.0, f.w - 48.0, render.rgb(0xa9bcc8))
+}
+
+/// Something that moves, so that it does not look stuck.
+fn show_busy(mut f: render.Scene, y: f32) {
+    let t = (std.perf.now_ns() / 1_000_000 % 1600).to_f32() / 1600.0
+    let (w, x) = (f.w - 48.0, 24.0f32)
+    f.rect(x, y, w, 6.0, render.rgba(0xffffff, 0.12))
+    f.rect(x + (w - 90.0) * (0.5 - std.f32.cos(t * 6.2831855) * 0.5), y, 90.0, 6.0, render.rgb(0x4fb3ff))
+}
+
+fn show_opening(o: Opening, mut f: render.Scene) {
+    let failed = o.step == .Failed
+    f.text(if failed { "That did not work" } else { "Opening ${o.own.title}" }, 24.0, 28.0, 28.0, render.rgb(0xffffff))
+    let y = lines(mut f, o.now(), 24.0, 84.0, 16.0, f.w - 48.0, render.rgb(if failed { 0xffb4a8 } else { 0xeef4f7 }))
+    show_details(o.details, mut f, y + 12.0)
+    if !failed {
+        show_busy(mut f, y + 20.0)
+        let _ = lines(mut f, "Its files are in games/${o.own.id}. ${if o.edits() { "The rules are in game/game.blood." } else { "The maps are in levels, and the rules in main.blood." }}", 24.0, y + 48.0, 15.0, f.w - 48.0, render.rgb(0xa9bcc8))
     }
-    if !done && !failed {
-        // Something that moves, so that it does not look stuck.
-        let t = (std.perf.now_ns() / 1_000_000 % 1600).to_f32() / 1600.0
-        let (w, x) = (f.w - 48.0, 24.0f32)
-        f.rect(x, y + 20.0, w, 6.0, render.rgba(0xffffff, 0.12))
-        f.rect(x + (w - 90.0) * (0.5 - std.f32.cos(t * 6.2831855) * 0.5), y + 20.0, 90.0, 6.0, render.rgb(0x4fb3ff))
+}
+
+fn show_new(c: Choice, mut f: render.Scene) {
+    let (white, grey) = (render.rgb(0xffffff), render.rgb(0xa9bcc8))
+    f.text("New game", 24.0, 28.0, 28.0, white)
+    f.text("What is it called?", 24.0, 82.0, 15.0, grey)
+    f.rect(24.0, 106.0, f.w - 48.0, 44.0, render.rgb(0x2f7fb8))
+    f.rect(26.0, 108.0, f.w - 52.0, 40.0, render.rgb(0x10191f))
+    let blinks = std.perf.now_ns() / 500_000_000 % 2 == 0
+    f.text("${c.name}${if blinks { "|" } else { "" }}", 38.0, 118.0, 18.0, white)
+    f.text("What kind?", 24.0, KINDS - 24.0, 15.0, grey)
+    let half = (f.w - 60.0) / 2.0
+    for flat in [false, true] {
+        let x = if flat { 36.0 + half } else { 24.0f32 }
+        f.rect(x, KINDS, half, 132.0, if c.flat == flat { render.rgb(0x2f7fb8) } else { render.rgba(0xffffff, 0.1) })
+        f.text(if flat { "2D" } else { "3D" }, x + 16.0, KINDS + 14.0, 24.0, white)
+        let what = if flat { "Seen from above. Maps drawn as text, coins, enemies and doors." } else { "Run, jump and push things. Levels made with the mouse in the level editor." }
+        let _ = lines(mut f, what, x + 16.0, KINDS + 52.0, 14.0, half - 32.0, render.rgb(0xeef4f7))
     }
+    let id = id_of(c.name)
+    let (say, ink) = if c.why.len() > 0 { (c.why.clone(), render.rgb(0xffb4a8)) } else if id.len() > 0 { ("Its files will be in games/$id", grey) } else { ("You get a small game that works, and change it into yours.", grey) }
+    let _ = lines(mut f, say, 24.0, KINDS + 150.0, 15.0, f.w - 48.0, ink)
 }
 
 fn show_choices(c: Choice, mut f: render.Scene) {
     f.title = "Shonit Editor"
     f.sky = 0x10191f
-    if c.job is .Some(j) {
-        show_job(j, mut f)
-        button(mut f, if j.stage is .Done { .. } { "Open the folder" } else if j.over() { "Back" } else { "Stop" }, c.tab)
-        return
+    if c.job is .Some(j) { show_job(j, mut f) } else if c.opening is .Some(o) { show_opening(o, mut f) } else if c.page == .New { show_new(c, mut f) } else { show_rows(c, mut f) }
+    let (left, right) = c.buttons()
+    for (n, text) in [(0u64, left), (1u64, right)] {
+        if text.len() == 0 { continue }
+        let (x, w) = button_at(c, n == 1, f.w)
+        button(mut f, text, x, w, c.button == .Some(n))
     }
-    f.text(if c.exporting { "Export which game?" } else { "Which level?" }, 24.0, 28.0, 28.0, render.rgb(0xffffff))
-    for n in 0..c.count() {
-        let y = TOP + n.to_f32() * ROW
-        f.rect(24.0, y, f.w - 48.0, ROW - 8.0, if c.over == .Some(n) || c.picked == .Some(n) { render.rgb(0x2f7fb8) } else { render.rgba(0xffffff, 0.1) })
-        let (left, right) = if c.exporting { GAMES[n].clone() } else { LEVELS[n].clone() }
-        let (name, more) = if c.exporting { (right, "") } else { (left, right.clone()) }
+}
+
+fn show_rows(c: Choice, mut f: render.Scene) {
+    let exporting = c.page == .Export
+    f.text(if exporting { "Export which game?" } else { "Open what?" }, 24.0, 28.0, 28.0, render.rgb(0xffffff))
+    let room = fits(f.h)
+    for k in 0..std.num.min<u64>(room, c.count()) {
+        let n = c.first + k
+        if n >= c.count() { break }
+        let y = TOP + k.to_f32() * ROW
+        f.rect(24.0, y, f.w - 48.0, ROW - 8.0, if c.over == .Some(n) { render.rgb(0x2f7fb8) } else { render.rgba(0xffffff, 0.1) })
+        let (name, more) = if n < c.own.len() { (c.own[n].title.clone(), if c.own[n].kind == "3d" { "Your game, 3D" } else { "Your game, 2D" }) }
+            else if exporting { (GAMES[n - c.own.len()].1.clone(), "Example") }
+            else { (LEVELS[n - c.own.len()].0.clone(), "Example, ${LEVELS[n - c.own.len()].1}") }
         f.text(name, 40.0, y + 15.0, 17.0, render.rgb(0xeef4f7))
         f.text(more, f.w - 40.0 - render.text_width(more, 15.0), y + 16.0, 15.0, render.rgb(0xa9bcc8))
     }
-    button(mut f, if c.exporting { "Back to the levels" } else { "Export a game for players" }, c.tab)
+    if c.count() > room {
+        // How far down the list is.
+        let (all, high) = (c.count().to_f32(), room.to_f32() * ROW - 8.0)
+        f.rect(f.w - 16.0, TOP + high * c.first.to_f32() / all, 5.0, high * room.to_f32() / all, render.rgba(0xffffff, 0.35))
+    }
 }
 
 /// What to say when there is no such game to export.
-fn no_game(name: str) -> str {
+fn no_game(name: str, own: [Own]) -> str {
     let names: Vec<str> = []
+    for g in own { names.push(g.id.clone()) }
     for (game, _) in GAMES { names.push(game.clone()) }
     "There is no game called \"$name\". Try one of these: ${std.text.join(names, ", ")}"
 }
 
 /// "editor.exe export archer" does the same without a window.
-fn export_here(name: str) -> u8 needs { ship.Files, std.sys.Stdio } {
+fn export_here(name: str) -> u8 needs { render.Host, ship.Files, std.sys.Stdio } {
     let title = ""
+    let own = own_games()
+    for g in own { if g.id == name { title = g.title.clone() } }
     for (game, players) in GAMES { if game == name { title = players.clone() } }
     if title.len() == 0 {
-        let _ = std.sys.Stdio.write_out("${no_game(name)}\n") ?? ()
+        let _ = std.sys.Stdio.write_out("${no_game(name, own.view_of())}\n") ?? ()
         return 2
     }
     let j = ship.Job.new(name, title)
@@ -170,12 +331,44 @@ fn export_here(name: str) -> u8 needs { ship.Files, std.sys.Stdio } {
     if j.stage is .Done { .. } { 0 } else { 1 }
 }
 
+/// "editor.exe new 3d "My Game"" makes a game without a window.
+fn new_here(kind: str, title: str) -> u8 needs { render.Host, ship.Files, std.sys.Stdio } {
+    let kinds = ["3d", "2d"]
+    if !(kind == kinds[0] || kind == kinds[1]) {
+        let _ = std.sys.Stdio.write_out("Say which kind: new 3d \"My Game\" or new 2d \"My Game\"\n") ?? ()
+        return 2
+    }
+    let (made, why) = new_game(title, kind)
+    let said = if made is .Some(g) { "${g.title} is in games/${g.id}. Open it with: open ${g.id}" } else { why.clone() }
+    let _ = std.sys.Stdio.write_out("$said\n") ?? ()
+    if why.len() == 0 { 0 } else { 1 }
+}
+
+/// "editor.exe open mygame" builds a game of your own and opens it.
+fn open_here(name: str) -> u8 needs { render.Host, ship.Files, std.sys.Stdio } {
+    for g in own_games() {
+        if g.id != name { continue }
+        let o = Opening.new(g)
+        let _ = std.sys.Stdio.write_out("${o.now()}\n") ?? ()
+        while !o.over() {
+            o.go_on()
+            if o.step == .Building { ship.rest() }
+        }
+        let _ = std.sys.Stdio.write_out("${o.now()}\n${o.details}\n") ?? ()
+        return if o.step == .Ready { 0 } else { 1 }
+    }
+    let _ = std.sys.Stdio.write_out("There is no game of yours called \"$name\"\n") ?? ()
+    2
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio } {
     provide { render.Host, physics.Solver, ship.Files } {
         let words = ship.args()
         if words.len() == 2 && words[0] == "export" { return export_here(words[1]) }
+        if words.len() == 2 && words[0] == "open" { return open_here(words[1]) }
+        if words.len() == 3 && words[0] == "new" { return new_here(words[1], words[2]) }
         let picked: Option<u64> = .None
-        let code = render.play<Choice>("Shonit Editor", 560, 450, [], { mut _a => Choice {} }, { mut c, i, mut _a =>
+        let code = render.play<Choice>("Shonit Editor", 600, 540, [], { mut _a => Choice { own: own_games() } }, { mut c, i, mut _a =>
             let next = choose(mut c, i)
             picked = c.picked
             next

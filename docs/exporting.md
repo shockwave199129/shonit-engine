@@ -2,7 +2,7 @@
 
 ## Make the folder for players
 
-In Shonit Editor, press "Export a game for players" and pick one. Or without a window:
+In Shonit Editor, press "Export a game" and pick one. Or without a window:
 
 ```
 .\editor.exe export archer

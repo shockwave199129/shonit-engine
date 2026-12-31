@@ -1,0 +1,248 @@
+/// My Game: collect every coin without touching the red ones, then go through the door.
+///
+/// Where to change what:
+///   the maps                 levels/level1.txt and level2.txt, in any text editor
+///   what happens in the game "update" below
+///   what is seen             "draw" below
+namespace mygame
+
+/// The maps, in order. Each is a picture of the level in text:
+///   # wall   . floor   @ player   o coin   x enemy   > door
+const LEVELS: [str; 2] = ["games/mygame/levels/level1.txt", "games/mygame/levels/level2.txt"]
+
+// Change these and build again to see what they do.
+const TILE: f32 = 40.0
+const SIZE: f32 = 26.0
+const SPEED: f32 = 3.6
+const ENEMY_SPEED: f32 = 2.0
+
+/// Sounds, loaded once. A picture would go here too: hero: render.TextureId
+struct Art { coin: render.SoundId, door: render.SoundId, hurt: render.SoundId }
+
+/// An enemy walks one way until it meets a wall, then turns round.
+@derive(Copy, std.Json)
+struct Enemy { x: f32, y: f32, dx: f32, dy: f32 }
+
+struct Game {
+    art: Art
+    menu: render.GameMenu
+    texts: Vec<str>
+    /// Which map is being played.
+    number: u64 = 0
+    /// What is wrong with a map, or nothing.
+    problem: str = ""
+    map: engine.TileMap
+    x: f32 = 0.0
+    y: f32 = 0.0
+    enemies: Vec<Enemy> = []
+    left: u64 = 0
+    tries: u64 = 1
+    won: bool = false
+    time: f32 = 0.0
+}
+
+// ---- Loading ----
+
+fn load(mut a: render.Assets) -> Art {
+    Art {
+        // Sounds made in code. A file works too: a.sound_file("games/mygame/coin.ogg")
+        coin: a.sound(render.SoundData.make(0.35, { t => render.tone(if t < 0.07 { 988.0 } else { 1319.0 }, t) * render.fade(0.08, t) * 0.35 }))
+        door: a.sound(render.SoundData.make(0.7, { t => render.tone(if t < 0.12 { 523.0 } else if t < 0.24 { 659.0 } else { 784.0 }, t) * render.fade(0.2, t) * 0.35 }))
+        hurt: a.sound(render.SoundData.make(0.35, { t => render.tone(300.0 - t * 500.0, t) * render.fade(0.12, t) * 0.4 }))
+    }
+}
+
+fn create(mut a: render.Assets) -> Game needs { render.Host } {
+    let menu = render.GameMenu.new(true)
+    menu.let_change([
+        engine.Control.new("Up", .Char('w'), .PadUp), engine.Control.new("Left", .Char('a'), .PadLeft)
+        engine.Control.new("Down", .Char('s'), .PadDown), engine.Control.new("Right", .Char('d'), .PadRight)
+    ])
+    let g = Game { art: load(mut a), menu: move menu, texts: a.texts(), map: engine.TileMap.from_rows(["#"], TILE) }
+    g.go_to(0)
+    move g
+}
+
+/// Starts a map from the beginning.
+fn Game.go_to(mut g: Game, number: u64) {
+    g.number = number
+    g.problem = ""
+    g.won = false
+    g.left = 0
+    g.enemies = []
+    g.map = engine.TileMap.from_rows(engine.lines_of(g.texts[number]), TILE)
+    let (players, doors): (u64, u64) = (0, 0)
+    for row in 0..g.map.rows {
+        for col in 0..g.map.cols {
+            let (x, y) = (col.to_f32() * TILE + 7.0, row.to_f32() * TILE + 7.0)
+            match g.map.at(col, row) ?? '#' {
+                '@' => {
+                    players += 1
+                    g.x = x
+                    g.y = y
+                    g.map.set(col, row, '.')
+                }
+                'x' => {
+                    // Enemies in odd columns walk up and down, the others from side to side.
+                    let across = col % 2 == 0
+                    g.enemies.push(Enemy { x, y, dx: if across { ENEMY_SPEED } else { 0.0 }, dy: if across { 0.0 } else { ENEMY_SPEED } })
+                    g.map.set(col, row, '.')
+                }
+                'o' => g.left += 1
+                '>' => doors += 1
+                _ => {}
+            }
+        }
+    }
+    if players != 1 { g.problem = "Put exactly one @ on the map, where the player begins." }
+    if doors == 0 { g.problem = "There is no door. Put a > on the map." }
+}
+
+// ---- What happens, 60 times a second ----
+
+fn Game.body(g: Game) -> engine.Rect { engine.Rect { x: g.x, y: g.y, w: SIZE, h: SIZE } }
+
+fn update(mut g: Game, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host } {
+    match g.menu.update(i) {
+        .Nothing => {}
+        .Save { slot } => g.save(slot)
+        .Load { slot } => g.load_saved(slot)
+        .Restart => {
+            g.tries = 1
+            g.go_to(0)
+        }
+        .Quit => return .Quit
+    }
+    a.use(g.menu.settings)
+    // A map that is saved while the game runs counts at once.
+    for n in 0..g.texts.len() {
+        if i.new_text(n) is .Some(text) {
+            g.texts[n] = move text
+            g.go_to(n)
+        }
+    }
+    if g.menu.open || g.problem.len() > 0 || g.won { return .Continue }
+    let i = g.menu.controls.translate(i)
+    g.time += engine.STEP
+
+    // Walls stop the player.
+    let (dx, dy) = i.walk()
+    let to = g.map.slide(g.body(), dx * SPEED, dy * SPEED)
+    g.x = to.x
+    g.y = to.y
+
+    // What the player stands on. For a new thing, choose a letter and say here what it does.
+    let (mx, my) = g.body().center()
+    let (col, row) = g.map.cell_of(mx, my)
+    match g.map.at(col, row) ?? '#' {
+        'o' => {
+            g.map.set(col, row, '.')
+            g.left -= 1
+            a.play(g.art.coin)
+        }
+        '>' => if g.left == 0 {
+            a.play(g.art.door)
+            if g.number + 1 < g.texts.len() { g.go_to(g.number + 1) } else { g.won = true }
+            return .Continue
+        }
+        _ => {}
+    }
+
+    for n in 0..g.enemies.len() {
+        let e = g.enemies[n]
+        let to = g.map.slide(engine.Rect { x: e.x, y: e.y, w: SIZE, h: SIZE }, e.dx, e.dy)
+        // It did not get as far as it wanted, so there is a wall.
+        if (to.x - e.x - e.dx).abs() + (to.y - e.y - e.dy).abs() > 0.01 {
+            e.dx = 0.0 - e.dx
+            e.dy = 0.0 - e.dy
+        }
+        e.x = to.x
+        e.y = to.y
+        g.enemies[n] = e
+        if engine.distance(g.x, g.y, e.x, e.y) < 22.0 {
+            a.play(g.art.hurt)
+            a.rumble(0.6, 0.2)
+            g.tries += 1
+            g.go_to(g.number)
+            return .Continue
+        }
+    }
+    .Continue
+}
+
+// ---- What is seen ----
+
+fn draw(g: Game, mut f: render.Scene) {
+    f.sky = 0x14202b
+    f.fullscreen = g.menu.settings.fullscreen
+    f.vsync = g.menu.settings.vsync
+    if g.problem.len() > 0 {
+        f.text("This map has a mistake", 40.0, 84.0, 30.0, render.rgb(0xffffff))
+        f.text("${LEVELS[g.number]}\n${g.problem}\nFix the file and save it. The map starts by itself.", 40.0, 140.0, 18.0, render.rgb(0xffb4a8))
+        g.menu.draw(mut f)
+        return
+    }
+    // The camera follows the player.
+    let (mx, my) = g.body().center()
+    f.camera(mx, my, 1.4)
+    for row in 0..g.map.rows {
+        for col in 0..g.map.cols {
+            let (x, y) = (col.to_f32() * TILE, row.to_f32() * TILE)
+            let what = g.map.at(col, row) ?? '#'
+            if what == '#' {
+                f.rect(x, y, TILE, TILE, render.rgb(0x2b5d6b))
+                f.rect(x, y, TILE, TILE - 9.0, render.rgb(0x3d8191))
+                continue
+            }
+            f.rect(x, y, TILE, TILE, if (col + row) % 2 == 0 { render.rgb(0x203341) } else { render.rgb(0x243947) })
+            if what == 'o' { f.circle(x + 20.0, y + 20.0 + std.f32.sin(g.time * 4.0 + x) * 2.5, 8.0, render.rgb(0xffd54a)) }
+            if what == '>' { f.rect(x + 7.0, y + 3.0, 26.0, 34.0, if g.left == 0 { render.rgb(0x7ee08a) } else { render.rgb(0x6b7a86) }) }
+        }
+    }
+    for e in g.enemies { f.circle(e.x + 13.0, e.y + 13.0, 13.0, render.rgb(0xe4572e)) }
+    // The player. With a picture it would be: f.picture(g.art.hero, g.x, g.y, SIZE, SIZE, false, render.rgb(0xffffff))
+    f.circle(mx, my, 13.0, render.rgb(0x6be7ff))
+    f.circle(mx - 4.0, my - 3.0, 2.5, render.rgb(0x14202b))
+    f.circle(mx + 4.0, my - 3.0, 2.5, render.rgb(0x14202b))
+    f.no_camera()
+
+    f.rect(16.0, 16.0, 360.0, 36.0, render.rgba(0x000000, 0.45))
+    let what = if g.left > 0 { "Coins left: ${g.left}" } else { "The door is open!" }
+    f.text("Level ${g.number + 1}    $what    Try ${g.tries}", 28.0, 24.0, 16.0, render.rgb(0xffffff))
+    if g.won {
+        f.rect(0.0, f.h * 0.35, f.w, 100.0, render.rgba(0x000000, 0.75))
+        f.text_middle("You did it!", f.h * 0.35 + 30.0, 34.0, render.rgb(0xffffff))
+    }
+    if !g.menu.open { f.text("WASD move   F5 save   F9 load   Esc menu", 18.0, f.h - 28.0, 14.0, render.rgb(0xa9c4d0)) }
+    g.menu.draw(mut f)
+}
+
+// ---- Saved games ----
+
+/// What a saved game holds: the map it is in. The map then starts from its beginning.
+@derive(std.Json)
+struct Save { level: u64, tries: u64 }
+
+fn Game.save(mut g: Game, slot: u64) needs { render.Host } {
+    let text = std.json.encode(Save { level: g.number, tries: g.tries })
+    g.menu.save(slot, "Level ${g.number + 1}", text)
+}
+
+fn Game.load_saved(mut g: Game, slot: u64) needs { render.Host } {
+    // When the newest makes no sense, the one before it is tried.
+    for spare in [false, true] {
+        let .Some(text) = g.menu.load(slot, spare) else { continue }
+        let read: Option<Save> = { .Some(std.json.decode<Save>(text)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(old) = read else { continue }
+        if old.level >= g.texts.len() { continue }
+        g.tries = old.tries
+        g.go_to(old.level)
+        g.menu.say("Loaded")
+        return
+    }
+    g.menu.say("There is no saved game here")
+}
+
+pub fn main() -> u8 {
+    provide { render.Host } { render.play<Game>("My Game", 960, 640, LEVELS, { mut a => create(mut a) }, { mut g, i, mut a => update(mut g, i, mut a) }, draw) }
+}

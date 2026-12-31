@@ -1,0 +1,10 @@
+/// The game: its rules and how it looks.
+Package {
+    name: "mygame.game"
+    deps: [
+        Dep { name: "engine" }
+        Dep { name: "math", source: .Blood }
+        Dep { name: "physics", allow_ffi: true }
+        Dep { name: "render", allow_ffi: true }
+    ]
+}
