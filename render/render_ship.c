@@ -50,6 +50,14 @@ static FARPROC WINAPI cannot_load(unsigned what, Late *late) {
 }
 extern const LateHook __pfnDliFailureHook2;
 const LateHook __pfnDliFailureHook2 = cannot_load;
+
+// Finds all of SDL's functions before the program begins, when the DLL is there. This has to be: LLVM's linker (19, and
+// what GitHub had in December 2026) keeps the decimal numbers of a call where Microsoft's helper writes over them, so a
+// function that is found while it is being called, such as SDL_fabsf, gets a wrong number that first time.
+HRESULT WINAPI __HrLoadAllImportsForDll(LPCSTR dll);
+__attribute__((constructor)) static void load_early(void) {
+    if (LoadLibraryA("SDL3.dll")) __HrLoadAllImportsForDll("SDL3.dll");
+}
 #endif
 
 // ---- The locked file ----
