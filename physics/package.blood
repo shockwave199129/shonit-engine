@@ -1,0 +1,76 @@
+/// Things that fall, stack, tumble and get pushed, through Box3D.
+Package {
+    name: "physics"
+    deps: [
+        Dep { name: "engine" }
+        Dep { name: "math", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["physics_*"]
+        common: Link {
+            c_sources: [
+                "physics_host.c"
+                "vendor/box3d/src/aabb.c"
+                "vendor/box3d/src/arena_allocator.c"
+                "vendor/box3d/src/bitset.c"
+                "vendor/box3d/src/block_allocator.c"
+                "vendor/box3d/src/body.c"
+                "vendor/box3d/src/broad_phase.c"
+                "vendor/box3d/src/capsule.c"
+                "vendor/box3d/src/compound.c"
+                "vendor/box3d/src/constraint_graph.c"
+                "vendor/box3d/src/contact.c"
+                "vendor/box3d/src/contact_solver.c"
+                "vendor/box3d/src/convex_manifold.c"
+                "vendor/box3d/src/core.c"
+                "vendor/box3d/src/distance.c"
+                "vendor/box3d/src/distance_joint.c"
+                "vendor/box3d/src/dynamic_tree.c"
+                "vendor/box3d/src/height_field.c"
+                "vendor/box3d/src/hull.c"
+                "vendor/box3d/src/id_pool.c"
+                "vendor/box3d/src/island.c"
+                "vendor/box3d/src/joint.c"
+                "vendor/box3d/src/manifold.c"
+                "vendor/box3d/src/math_functions.c"
+                "vendor/box3d/src/mesh.c"
+                "vendor/box3d/src/mesh_contact.c"
+                "vendor/box3d/src/motion_lock_joint.c"
+                "vendor/box3d/src/motor_joint.c"
+                "vendor/box3d/src/mover.c"
+                "vendor/box3d/src/mover_joint.c"
+                "vendor/box3d/src/name_cache.c"
+                "vendor/box3d/src/parallel_for.c"
+                "vendor/box3d/src/parallel_joint.c"
+                "vendor/box3d/src/physics_world.c"
+                "vendor/box3d/src/pogo_joint.c"
+                "vendor/box3d/src/prismatic_joint.c"
+                "vendor/box3d/src/recording.c"
+                "vendor/box3d/src/replay.c"
+                "vendor/box3d/src/revolute_joint.c"
+                "vendor/box3d/src/scheduler.c"
+                "vendor/box3d/src/sensor.c"
+                "vendor/box3d/src/shape.c"
+                "vendor/box3d/src/simd.c"
+                "vendor/box3d/src/solver.c"
+                "vendor/box3d/src/solver_set.c"
+                "vendor/box3d/src/sphere.c"
+                "vendor/box3d/src/spherical_joint.c"
+                "vendor/box3d/src/table.c"
+                "vendor/box3d/src/timer.c"
+                "vendor/box3d/src/tire_joint.c"
+                "vendor/box3d/src/triangle_manifold.c"
+                "vendor/box3d/src/types.c"
+                "vendor/box3d/src/weld_joint.c"
+                "vendor/box3d/src/wheel_joint.c"
+                "vendor/box3d/src/wide4.c"
+                "vendor/box3d/src/wide8.c"
+                "vendor/box3d/src/world_snapshot.c"
+            ]
+            include_dirs: ["vendor/box3d/include"]
+            c_flags: ["-std=c23", "-O2", "-DNDEBUG", "-DBOX3D_DISABLE_AVX2"]
+        }
+        // An older C, because the newest one ties the program to the newest systems.
+        linux: Link { c_flags: ["-std=c17"], libs: ["m"], ld_flags: ["-pthread"] }
+    }
+}

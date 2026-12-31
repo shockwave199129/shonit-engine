@@ -1,0 +1,438 @@
+/// A small top-down dungeon. Collect all the gold, then reach the stairs.
+/// The levels are text files; saving one while the game runs restarts it with the changes.
+/// WASD or arrows move, Space attacks, M mutes, R starts again, Escape opens the menu, F5
+/// saves, F9 loads. Gamepad: left stick or cross moves, A or X attacks, Start opens the menu, Back mutes.
+namespace dungeon
+
+const TILE: f32 = 40.0
+const SIZE: f32 = 26.0
+
+/// The levels, in order. Each is a picture of the map in text:
+///   # wall   . floor   @ hero   s slime   g gold   > stairs
+pub const LEVELS: [str; 2] = ["games/dungeon/levels/level1.txt", "games/dungeon/levels/level2.txt"]
+
+@derive(Copy, std.Json)
+pub struct Slime { x: f32, y: f32, hp: i64 = 8, wait: i64 = 0, flash: i64 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum State { Playing, Won, Lost }
+
+pub struct Game {
+    map: engine.TileMap
+    art: Art
+    /// The text of every level, and which one is being played.
+    levels: Vec<str>
+    number: u64 = 0
+    /// What is wrong with a level file, or nothing.
+    problem: str = ""
+    x: f32 = 0.0
+    y: f32 = 0.0
+    left: bool = false
+    hp: i64 = 20
+    gold: i64 = 0
+    gold_total: i64 = 0
+    slimes: Vec<Slime> = []
+    swing: i64 = 0
+    safe: i64 = 0
+    time: f32 = 0.0
+    log: str = "Find all the gold, then the stairs."
+    state: State = .Playing
+    rng: engine.Rng
+}
+
+/// The pictures and sounds, loaded once and shared by every new game.
+@derive(Copy)
+pub struct Art {
+    hero: render.TextureId
+    slime: render.TextureId
+    music: render.SoundId
+    coin: render.SoundId
+    swing: render.SoundId
+    hit: render.SoundId
+    burst: render.SoundId
+    hurt: render.SoundId
+    won: render.SoundId
+    lost: render.SoundId
+}
+
+pub fn load(mut a: render.Assets) -> Art {
+    Art {
+        hero: a.pixel_file("games/dungeon/assets/hero.png")
+        slime: a.pixel_file("games/dungeon/assets/slime.png")
+        music: a.sound_file("games/dungeon/assets/music.ogg")
+        coin: a.sound(render.SoundData.make(0.35, { t => render.tone(if t < 0.07 { 988.0 } else { 1319.0 }, t) * render.fade(0.08, t) * 0.4 }))
+        swing: a.sound(render.SoundData.make(0.16, { t => render.noise(3000.0 + t * 30000.0, t) * render.tone(3.0, t) * 0.25 }))
+        hit: a.sound(render.SoundData.make(0.2, { t => (render.noise(5000.0, t) * 0.5 + render.tone(170.0 - t * 400.0, t)) * render.fade(0.04, t) * 0.7 }))
+        burst: a.sound(render.SoundData.make(0.45, { t => (render.noise(9000.0 - t * 16000.0, t) * 0.5 + render.tone(320.0 - t * 500.0, t) * 0.6) * render.fade(0.09, t) }))
+        hurt: a.sound(render.SoundData.make(0.3, { t => (render.tone(220.0 - t * 300.0, t) + render.tone(227.0 - t * 300.0, t)) * 0.4 * render.fade(0.1, t) }))
+        won: a.sound(render.SoundData.make(1.1, { t => chime([523.0f32, 659.0, 784.0, 1047.0], 0.13, t) }))
+        lost: a.sound(render.SoundData.make(1.3, { t => chime([392.0f32, 330.0, 262.0, 196.0], 0.2, t) }))
+    }
+}
+
+/// Notes one after another, each ringing on.
+fn chime(notes: [f32], gap: f32, t: f32) -> f32 {
+    let sum: f32 = 0.0
+    for n in 0..notes.len() {
+        let since = t - n.to_f32() * gap
+        if since >= 0.0 { sum += render.tone(notes[n], since) * render.fade(0.16, since) * 0.35 }
+    }
+    sum
+}
+
+/// Reads a level, checking that it can be won.
+pub fn read_map(text: str) -> engine.TileMap fails { engine.BadLevel } {
+    let map = engine.TileMap.from_rows(engine.lines_of(text), TILE)
+    let start: Option<(i64, i64)> = .None
+    let stairs: u64 = 0
+    for row in 0..map.rows {
+        for col in 0..map.cols {
+            let line = row + 1
+            match map.at(col, row) ?? 32u8 {
+                64u8 => {
+                    if start is .Some(_) { fail engine.BadLevel { why: "Line $line has a second hero (@). There can be only one." } }
+                    start = .Some((col, row))
+                }
+                62u8 => stairs += 1
+                35u8 | 46u8 | 115u8 | 103u8 | 32u8 => {}
+                _ => fail engine.BadLevel { why: "Line $line, column ${col + 1} has a letter that is not part of a map.\nUse # . @ s g > and spaces." }
+            }
+        }
+    }
+    let .Some((sc, sr)) = start else { fail engine.BadLevel { why: "There is no hero. Put one @ on the map." } }
+    if stairs == 0 { fail engine.BadLevel { why: "There are no stairs. Put a > on the map." } }
+    // Walk everywhere the hero could, then look for gold or stairs that were never reached.
+    let seen: Vec<bool> = Vec.filled<bool>((map.rows * map.cols).to_u64(), false)
+    let todo: Vec<(i64, i64)> = [(sc, sr)]
+    let next_up: u64 = 0
+    while next_up < todo.len() {
+        let (c, r) = todo[next_up]
+        next_up += 1
+        let here = map.at(c, r)
+        if here is .None || here is .Some(35u8) { continue }
+        let n = (r * map.cols + c).to_u64()
+        if seen[n] { continue }
+        seen[n] = true
+        for next in [(c + 1, r), (c - 1, r), (c, r + 1), (c, r - 1)] { todo.push(next) }
+    }
+    for row in 0..map.rows {
+        for col in 0..map.cols {
+            let what = map.at(col, row) ?? 32u8
+            if (what == 103 || what == 62) && !seen[(row * map.cols + col).to_u64()] {
+                let name = if what == 103 { "gold (g)" } else { "stairs (>)" }
+                fail engine.BadLevel { why: "Line ${row + 1}, column ${col + 1}: the hero cannot reach the $name." }
+            }
+        }
+    }
+    move map
+}
+
+/// Starts level `number`. If its file has a mistake, the game says so instead.
+pub fn Game.new(seed: u64, art: Art, move levels: Vec<str>, number: u64) -> Game {
+    let problem = ""
+    let text = if number < levels.len() { levels[number].clone() } else { "" }
+    let map = read_map(text) catch { engine.BadLevel { why } => {
+        problem = move why
+        engine.TileMap.from_rows(["###", "#@#", "###"], TILE)
+    } }
+    let g = Game { map: move map, art, levels: move levels, number, problem: move problem, rng: engine.Rng.new(seed) }
+    for row in 0..g.map.rows {
+        for col in 0..g.map.cols {
+            let (px, py) = (col.to_f32() * TILE + 7.0, row.to_f32() * TILE + 7.0)
+            match g.map.at(col, row) {
+                .Some(64u8) => {
+                    g.x = px
+                    g.y = py
+                    g.map.set(col, row, 46)
+                }
+                .Some(115u8) => {
+                    g.slimes.push(Slime { x: px, y: py })
+                    g.map.set(col, row, 46)
+                }
+                .Some(103u8) => g.gold_total += 1
+                _ => {}
+            }
+        }
+    }
+    move g
+}
+
+/// Starts a level again, or another one, keeping everything that lasts between levels.
+fn Game.go_to(mut g: Game, number: u64) {
+    let seed = g.rng.next()
+    g = Game.new(seed, g.art, g.levels.clone(), number)
+}
+
+pub fn Game.body(g: Game) -> engine.Rect { engine.Rect { x: g.x, y: g.y, w: SIZE, h: SIZE } }
+
+pub fn update(mut g: Game, i: engine.Input, mut a: render.Audio) -> engine.Next {
+    if i.pressed(.Char('m')) || i.pressed(.PadBack) { a.muted = !a.muted }
+    a.music(g.art.music, 0.35)
+    if i.pressed(.Char('r')) || i.pressed(.PadStart) {
+        g.go_to(if g.state is .Won { 0 } else { g.number })
+        return .Continue
+    }
+    for n in 0..g.levels.len() {
+        if i.new_text(n) is .Some(text) {
+            g.levels[n] = move text
+            if n == g.number { g.go_to(n) }
+        }
+    }
+    if g.problem.len() > 0 { return .Continue }
+    g.time += engine.STEP
+    if !(g.state is .Playing) { return .Continue }
+    if g.swing > 0 { g.swing -= 1 }
+    if g.safe > 0 { g.safe -= 1 }
+
+    let (dx, dy) = i.walk()
+    if dx != 0.0 { g.left = dx < 0.0 }
+    let speed: f32 = 3.4
+    let to = g.map.slide(g.body(), dx * speed, dy * speed)
+    g.x = to.x
+    g.y = to.y
+
+    let (mx, my) = to.center()
+    let (col, row) = g.map.cell_of(mx, my)
+    match g.map.at(col, row) {
+        .Some(103u8) => {
+            g.map.set(col, row, 46)
+            g.gold += 1
+            a.play(g.art.coin)
+            g.log = if g.gold == g.gold_total { "All the gold! Now find the stairs." } else { "You pick up some gold." }
+        }
+        .Some(62u8) => {
+            if g.gold == g.gold_total {
+                a.play(g.art.won)
+                if g.number + 1 < g.levels.len() {
+                    g.go_to(g.number + 1)
+                    g.log = "Down the stairs to level ${g.number + 1}. You feel rested."
+                    return .Continue
+                }
+                g.state = .Won
+            } else { g.log = "The stairs stay shut until you have all the gold." }
+        }
+        _ => {}
+    }
+
+    if (i.pressed(.Space) || i.pressed(.PadA) || i.pressed(.PadX)) && g.swing == 0 {
+        g.swing = 18
+        a.play(g.art.swing)
+        g.attack(mut a)
+    }
+    g.move_slimes(mut a)
+    .Continue
+}
+
+/// Rolls a d20 against every slime in reach: 8 or more hits for d6 + 2.
+fn Game.attack(mut g: Game, mut a: render.Audio) {
+    let (mx, my) = g.body().center()
+    for n in 0..g.slimes.len() {
+        let s = g.slimes[n]
+        if engine.distance(mx, my, s.x + 13.0, s.y + 13.0) > 66.0 { continue }
+        let roll = g.rng.die(20)
+        if roll < 8 {
+            g.log = "You roll $roll and miss."
+            continue
+        }
+        let hurt = g.rng.die(6) + 2
+        g.log = "You roll $roll and hit for $hurt."
+        a.rumble(0.3, 0.08)
+        a.play_as(g.art.hit, 1.0, 0.9 + hurt.to_f32() * 0.03, side_of(s.x - g.x))
+        let push = g.map.slide(engine.Rect { x: s.x, y: s.y, w: SIZE, h: SIZE }, (s.x - g.x) * 0.6, (s.y - g.y) * 0.6)
+        g.slimes[n] = Slime { x: push.x, y: push.y, hp: s.hp - hurt, wait: 30, flash: 8 }
+    }
+    let before = g.slimes.len()
+    g.slimes.retain { s => s.hp > 0 }
+    if g.slimes.len() < before {
+        g.log.push(" It bursts!")
+        a.play(g.art.burst)
+    }
+}
+
+/// Puts a sound to the left or right, by how far across it is from the hero.
+fn side_of(dx: f32) -> f32 { std.num.clamp<f32>(dx / 120.0, -0.7, 0.7) }
+
+fn Game.move_slimes(mut g: Game, mut a: render.Audio) {
+    for n in 0..g.slimes.len() {
+        let s = g.slimes[n]
+        let far = engine.distance(g.x, g.y, s.x, s.y)
+        if s.wait > 0 { s.wait -= 1 }
+        if s.flash > 0 { s.flash -= 1 }
+        if far < 230.0 && far > 1.0 && s.wait == 0 {
+            let to = g.map.slide(engine.Rect { x: s.x, y: s.y, w: SIZE, h: SIZE }, (g.x - s.x) / far * 1.5, (g.y - s.y) / far * 1.5)
+            s.x = to.x
+            s.y = to.y
+        }
+        g.slimes[n] = s
+        if far < 24.0 && g.safe == 0 {
+            let hurt = g.rng.die(4)
+            g.hp -= hurt
+            g.safe = 45
+            g.log = "The slime burns you for $hurt."
+            a.rumble(0.8, 0.2)
+            a.play_as(g.art.hurt, 1.0, 1.0, side_of(s.x - g.x))
+            if g.hp <= 0 {
+                g.hp = 0
+                g.state = .Lost
+                a.play(g.art.lost)
+            }
+        }
+    }
+}
+
+pub fn draw(g: Game, mut f: render.Scene) {
+    f.sky = 0x0d0b14
+    let (mx, my) = g.body().center()
+    f.camera(mx, my, 1.5)
+    for row in 0..g.map.rows {
+        for col in 0..g.map.cols {
+            let (x, y) = (col.to_f32() * TILE, row.to_f32() * TILE)
+            let tile = g.map.at(col, row) ?? 35u8
+            if tile == 35 {
+                f.rect(x, y, TILE, TILE, render.rgb(0x3a3350))
+                f.rect(x, y, TILE, TILE - 11.0, render.rgb(0x5d5378))
+                f.rect(x, y, TILE, 3.0, render.rgb(0x7a6f99))
+                continue
+            }
+            f.rect(x, y, TILE, TILE, if (col + row) % 2 == 0 { render.rgb(0x211c2e) } else { render.rgb(0x251f34) })
+            if tile == 103 {
+                let bob = std.f32.sin(g.time * 4.0 + x) * 3.0
+                f.circle(x + 20.0, y + 20.0 + bob, 9.0, render.rgb(0xb8860b))
+                f.circle(x + 19.0, y + 19.0 + bob, 7.0, render.rgb(0xffd54a))
+            }
+            if tile == 62 {
+                for s: u64 in 0..4 {
+                    let k = s.to_f32()
+                    let step = if g.gold == g.gold_total { render.rgb(0xe9d8a6) } else { render.rgb(0x6b6480) }
+                    f.rect(x + 4.0 + k * 4.0, y + 6.0 + k * 8.0, TILE - 8.0 - k * 8.0, 5.0, step)
+                }
+            }
+        }
+    }
+    for s in g.slimes {
+        let squash = std.f32.sin(g.time * 8.0 + s.x * 0.1) * 1.5
+        f.circle(s.x + 13.0, s.y + 24.0, 11.0, render.rgba(0x000000, 0.35))
+        f.picture(g.art.slime, s.x - 2.0, s.y + 2.0 + squash, 30.0, 24.0, false, render.rgb(0xffffff))
+        if s.flash > 0 { f.circle(s.x + 13.0, s.y + 13.0, 17.0, render.rgba(0xffffff, 0.6)) }
+    }
+    f.circle(mx, my + 13.0, 11.0, render.rgba(0x000000, 0.35))
+    if g.safe % 10 < 5 { f.picture(g.art.hero, g.x - 0.2, g.y - 7.0, 26.4, 33.0, g.left, render.rgb(0xffffff)) }
+    if g.swing > 6 {
+        let turn = (18 - g.swing).to_f32() * 0.5
+        for k: u64 in 0..3 {
+            let a = turn + k.to_f32() * 2.0943952
+            let (s, c) = std.f32.sin_cos(a)
+            f.line(mx + c * 22.0, my + s * 22.0, mx + c * 48.0, my + s * 48.0, 5.0, render.rgb(0xe8f1ff))
+        }
+    }
+    f.no_camera()
+    let full = 200.0
+    f.rect(20.0, 20.0, full, 18.0, render.rgb(0x3a1622))
+    f.rect(20.0, 20.0, full * g.hp.to_f32() / 20.0, 18.0, render.rgb(0xe0455e))
+    f.text("HP ${g.hp}", 28.0, 20.5, 13.0, render.rgb(0xffffff))
+    f.text("Level ${g.number + 1}", 380.0, 19.0, 15.0, render.rgb(0xb9b2d0))
+    f.text("Gold ${g.gold} / ${g.gold_total}", 236.0, 19.0, 15.0, render.rgb(0xffd54a))
+    f.rect(0.0, f.h - 40.0, f.w, 40.0, render.rgba(0x000000, 0.6))
+    f.text(g.log, 20.0, f.h - 32.0, 16.0, render.rgb(0xe6e1f5))
+    if g.problem.len() > 0 {
+        f.rect(0.0, 0.0, f.w, f.h, render.rgba(0x1a0f1e, 0.94))
+        f.text(LEVELS[g.number], 40.0, 60.0, 16.0, render.rgb(0xffd54a))
+        f.text("This level has a mistake", 40.0, 84.0, 30.0, render.rgb(0xffffff))
+        f.text(g.problem, 40.0, 140.0, 18.0, render.rgb(0xffb4a8))
+        f.text("Fix the file and save it. The level starts by itself.", 40.0, 220.0, 16.0, render.rgb(0xb9b2d0))
+        return
+    }
+    if !(g.state is .Playing) {
+        f.rect(0.0, f.h * 0.35, f.w, 120.0, render.rgba(0x000000, 0.75))
+        f.text_middle(if g.state is .Won { "You escaped with the gold!" } else { "The slimes got you." }, f.h * 0.35 + 22.0, 32.0, render.rgb(0xffffff))
+    }
+}
+
+/// The game with its menu around it.
+pub struct Session { pub game: Game, pub menu: render.GameMenu }
+
+/// What a saved game holds. The map is kept too, because gold disappears from it.
+@derive(std.Json)
+struct Save { level: u64, map: Vec<str>, x: f32, y: f32, left: bool, hp: i64, gold: i64, gold_total: i64, slimes: Vec<Slime>, time: f32 }
+
+fn Session.save(mut s: Session, slot: u64) needs { render.Host } {
+    if s.game.problem.len() > 0 { return }
+    if !(s.game.state is .Playing) {
+        s.menu.say("This game is over, so there is nothing to save")
+        return
+    }
+    let g = s.game
+    let text = std.json.encode(Save {
+        level: g.number, map: g.map.to_rows(), x: g.x, y: g.y, left: g.left, hp: g.hp, gold: g.gold, gold_total: g.gold_total, slimes: g.slimes.clone(), time: g.time
+    })
+    s.menu.save(slot, "Level ${s.game.number + 1}, ${s.game.gold} gold", text)
+}
+
+fn Session.load(mut s: Session, slot: u64) needs { render.Host } {
+    for spare in [false, true] {
+        let .Some(text) = s.menu.load(slot, spare) else { continue }
+        let read: Option<Save> = { .Some(std.json.decode<Save>(text)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(old) = read else { continue }
+        if old.level >= s.game.levels.len() || old.map.len() == 0 || old.hp <= 0 { continue }
+        s.game.go_to(old.level)
+        s.game.map = engine.TileMap.from_rows(old.map, TILE)
+        s.game.problem = ""
+        s.game.x = old.x
+        s.game.y = old.y
+        s.game.left = old.left
+        s.game.hp = old.hp
+        s.game.gold = old.gold
+        s.game.gold_total = old.gold_total
+        s.game.slimes = old.slimes.clone()
+        s.game.time = old.time
+        s.menu.say("Loaded")
+        return
+    }
+    s.menu.say("There is no saved game here")
+}
+
+/// What the player can change keys for.
+pub fn controls() -> Vec<engine.Control> {
+    [
+        engine.Control.new("Up", .Char('w'), .PadUp), engine.Control.new("Left", .Char('a'), .PadLeft)
+        engine.Control.new("Down", .Char('s'), .PadDown), engine.Control.new("Right", .Char('d'), .PadRight)
+        engine.Control.new("Attack", .Space, .PadA), engine.Control.new("Play again", .Char('r'), .Nothing)
+        engine.Control.new("Sound on or off", .Char('m'), .PadBack)
+    ]
+}
+
+pub fn step(mut s: Session, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host } {
+    // After the end, Start plays again as the screen says.
+    let over = !s.menu.open && !(s.game.state is .Playing) && i.pressed(.PadStart)
+    match if over { render.Wish.Nothing } else { s.menu.update(i) } {
+        .Nothing => {}
+        .Save { slot } => s.save(slot)
+        .Load { slot } => s.load(slot)
+        .Restart => s.game.go_to(s.game.number)
+        .Quit => return .Quit
+    }
+    a.use(s.menu.settings)
+    if s.menu.open { return .Continue }
+    let i = s.menu.controls.translate(i)
+    update(mut s.game, i, mut a)
+}
+
+fn show(s: Session, mut f: render.Scene) {
+    draw(s.game, mut f)
+    f.fullscreen = s.menu.settings.fullscreen
+    f.vsync = s.menu.settings.vsync
+    if s.menu.settings.show_fps { f.text("${f.fps} fps", f.w - 80.0, 20.0, 14.0, render.rgb(0xb9b2d0)) }
+    if !(s.game.state is .Playing) { f.text_middle("Press ${s.menu.controls.name_of("Play again", false)} or Start to play again", f.h * 0.35 + 74.0, 16.0, render.rgb(0xb9b2d0)) }
+    s.menu.draw(mut f)
+}
+
+pub fn main() -> u8 {
+    provide { render.Host } {
+        render.play<Session>("Dungeon", 960, 640, LEVELS, { mut a =>
+            let menu = render.GameMenu.new(true)
+            menu.flat = true
+            menu.let_change(controls())
+            Session { game: Game.new(std.perf.now_ns(), load(mut a), a.texts(), 0), menu: move menu }
+        }, { mut s, i, mut a => step(mut s, i, mut a) }, show)
+    }
+}

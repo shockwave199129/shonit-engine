@@ -1,0 +1,224 @@
+/// The editor worked by mouse and keys, as a player would.
+namespace editor.tests
+
+priv const KINDS: str = "{\"things\": [{\"kind\": \"crate\", \"look\": [{\"mesh\": \"box\"}], \"body\": {\"how\": \"solid\"}}, {\"kind\": \"barrier\", \"body\": {\"how\": \"solid\", \"size\": [2, 2, 2]}}, {\"kind\": \"spawn\"}, {\"kind\": \"ghost\"}]}"
+priv const LEVEL: str = "{\"name\": \"Test\", \"things\": [{\"kind\": \"crate\", \"at\": [0, 0, 0]}, {\"kind\": \"crate\", \"at\": [3, 0, 0], \"turn\": 45}, {\"kind\": \"barrier\", \"at\": [0, 0, 3]}, {\"kind\": \"spawn\", \"at\": [-3, 0, 0]}]}"
+priv const W: f32 = 1200.0
+priv const H: f32 = 700.0
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// An editor over that level, looking down at it from the front.
+priv fn begin() -> editor.Editor needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let names = render.Library.new()
+    let box = render.MeshData.box(1.0, 1.0, 1.0)
+    box.shift(0.0, 0.5, 0.0)
+    names.mesh("box", a.mesh(move box))
+    names.texture("white", a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff })))
+    render.open("test", 120, 70, true, a)?
+    let e = editor.Editor.new(["kinds", "editor/test_data/scratch.json"], 1, [KINDS, LEVEL], names, v(0.0, 6.0, 9.0), math.Vec3.ZERO)
+    e.skip("ghost")
+    assert e.update(mouse(600.0, 60.0)) == .Opened && e.open
+    move e
+}
+
+priv fn mouse(x: f32, y: f32) -> engine.Input {
+    let i = engine.Input.new()
+    i.view_w = W
+    i.view_h = H
+    i.mouse_x = x
+    i.mouse_y = y
+    move i
+}
+
+/// Where a point of the level is in the window.
+priv fn there(e: editor.Editor, p: math.Vec3) -> (f32, f32) {
+    let s = render.Scene.new()
+    s.w = W
+    s.h = H
+    e.aim_camera(mut s)
+    s.project(p) ?? (0.0f32, 0.0f32)
+}
+
+/// Presses at one place, drags to another and lets go.
+priv fn drag(mut e: editor.Editor, a: (f32, f32), b: (f32, f32)) needs { render.Host } {
+    let i = mouse(a.0, a.1)
+    i.mouse_hit = true
+    i.mouse_down = true
+    let _ = e.update(i)
+    for n in 1..=4u64 {
+        let k = n.to_f32() / 4.0
+        let j = mouse(a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)
+        j.mouse_down = true
+        let _ = e.update(j)
+    }
+    let _ = e.update(mouse(b.0, b.1))
+}
+
+priv fn click(mut e: editor.Editor, a: (f32, f32), k: engine.Key) needs { render.Host } {
+    let i = mouse(a.0, a.1)
+    i.key_down(k)
+    i.mouse_hit = true
+    i.mouse_down = true
+    let _ = e.update(i)
+    let _ = e.update(mouse(a.0, a.1))
+}
+
+priv fn key(mut e: editor.Editor, with: engine.Key, k: engine.Key) -> editor.Did needs { render.Host } {
+    let i = mouse(600.0, 60.0)
+    i.key_down(with)
+    i.key_down(k)
+    e.update(i)
+}
+
+/// The level's file has another text now.
+priv fn changed(mut e: editor.Editor, text: str) -> editor.Did needs { render.Host } {
+    let i = mouse(600.0, 60.0)
+    i.file_changed(1, text)
+    e.update(i)
+}
+
+priv fn close(mut e: editor.Editor) -> editor.Did needs { render.Host } {
+    let i = mouse(600.0, 60.0)
+    i.closing = true
+    e.update(i)
+}
+
+priv fn place(e: editor.Editor, n: u64) -> math.Vec3 { e.world.get(e.world.all()[n]).pos }
+
+priv fn near(a: math.Vec3, b: math.Vec3) -> bool { a.sub(b).length() < 0.06 }
+
+test "clicking picks what is in front, and walls nobody sees only when they are shown" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        let crate_top = there(e, v(0.0, 1.0, 0.0))
+        click(mut e, crate_top, .Nothing)
+        assert e.picked == [0]
+        click(mut e, there(e, v(3.0, 0.9, 0.0)), .Ctrl)
+        assert e.picked == [0, 1]
+        // The barrier stands before the camera, but cannot be seen.
+        click(mut e, there(e, v(-1.0, 0.0, 3.5)), .Nothing)
+        assert e.picked.len() == 0
+        click(mut e, there(e, v(-3.0, 0.8, 0.0)), .Nothing)
+        assert e.picked == [3]
+        let _ = key(mut e, .Nothing, .Escape)
+        assert e.picked.len() == 0
+    }
+}
+
+test "dragging moves by steps, and undoing goes back" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        // By the crate itself, over the ground.
+        let (from, a, b) = (there(e, v(0.0, 1.0, 0.2)), there(e, math.Vec3.ZERO), there(e, v(1.03, 0.0, 1.02)))
+        drag(mut e, from, (from.0 + b.0 - a.0, from.1 + b.1 - a.1))
+        assert near(place(e, 0), v(1.0, 0.0, 1.0)) && e.unsaved
+        // By the green arrow, upwards only.
+        let long = v(1.0, 0.0, 1.0).sub(v(0.0, 6.0, 9.0)).length() * 0.15
+        drag(mut e, there(e, v(1.0, long * 0.8, 1.0)), there(e, v(1.0, long * 0.8 + 2.0, 1.0)))
+        assert near(place(e, 0), v(1.0, 2.0, 1.0))
+        assert key(mut e, .Ctrl, .Char('z')) == .Changed && near(place(e, 0), v(1.0, 0.0, 1.0))
+        assert key(mut e, .Ctrl, .Char('z')) == .Changed && near(place(e, 0), math.Vec3.ZERO) && !e.unsaved
+        assert key(mut e, .Ctrl, .Char('z')) == .Nothing
+        assert key(mut e, .Ctrl, .Char('y')) == .Changed && near(place(e, 0), v(1.0, 0.0, 1.0))
+        // An unsteady click moves nothing.
+        let at = there(e, v(1.0, 1.0, 1.0))
+        let before = e.text()
+        drag(mut e, at, (at.0 + 3.0, at.1 + 2.0))
+        assert e.text() == before
+    }
+}
+
+test "turning goes by five degrees, and sizing keeps the foot in place" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        click(mut e, there(e, v(0.0, 1.0, 0.0)), .Nothing)
+        let _ = key(mut e, .Nothing, .Char('e'))
+        let r = v(0.0, 6.0, 9.0).length() * 0.15
+        drag(mut e, there(e, v(0.0, 0.0, r)), there(e, v(r, 0.0, 0.0)))
+        assert e.text().contains("{\"kind\": \"crate\", \"at\": [0, 0, 0], \"turn\": 90}")
+        let _ = key(mut e, .Ctrl, .Char('z'))
+        let _ = key(mut e, .Nothing, .Char('r'))
+        drag(mut e, there(e, v(0.0, r * 0.9, 0.0)), there(e, v(0.0, r * 0.9 + 1.5, 0.0)))
+        assert e.text().contains("\"at\": [0, 0, 0], \"size\": [1, 2.5, 1]")
+    }
+}
+
+test "things are added, copied, removed and typed" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        // The second tab lists kinds, without those only the game makes. The first is the crate.
+        click(mut e, (150.0, 60.0), .Nothing)
+        click(mut e, (60.0, 95.0), .Nothing)
+        click(mut e, there(e, v(-1.52, 0.0, 1.98)), .Nothing)
+        assert e.world.all().len() == 5 && near(place(e, 4), v(-1.5, 0.0, 2.0)) && e.picked == [4]
+        // On top of the first crate.
+        click(mut e, there(e, v(0.2, 1.0, 0.2)), .Nothing)
+        assert near(place(e, 5), v(0.2, 1.0, 0.2))
+        // Pointing at the front of a crate puts it on the ground before that.
+        click(mut e, there(e, v(-1.5, 0.3, 2.5)), .Nothing)
+        assert near(place(e, 6), v(-1.5, 0.0, 2.5))
+        assert key(mut e, .Ctrl, .Char('z')) == .Changed && e.world.all().len() == 6
+        let _ = key(mut e, .Nothing, .Escape)
+        click(mut e, there(e, v(0.2, 1.9, 0.2)), .Nothing)
+        let _ = key(mut e, .Ctrl, .Char('d'))
+        assert e.world.all().len() == 7 && e.picked == [6]
+        let _ = key(mut e, .Nothing, .Delete)
+        assert e.world.all().len() == 6
+        // Typing a height for the crate on the crate.
+        click(mut e, there(e, v(0.2, 1.9, 0.2)), .Nothing)
+        assert e.picked == [5]
+        click(mut e, (W - 100.0, 42.0 + 44.0 + 29.0 + 10.0), .Nothing)
+        for k in ["1", ".", "2", "5"] { let _ = key(mut e, .Nothing, .Char(std.bytes.of_str(k)[0].to_u32())) }
+        let _ = key(mut e, .Nothing, .Enter)
+        assert near(place(e, 5), v(0.2, 1.25, 0.2))
+        assert key(mut e, .Nothing, .F { n: 2 }) == .Play
+    }
+}
+
+test "saving writes the file, and a change from outside comes in" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        let (from, a, b) = (there(e, v(0.0, 1.0, 0.0)), there(e, math.Vec3.ZERO), there(e, v(2.0, 0.0, 0.0)))
+        drag(mut e, from, (from.0 + b.0 - a.0, from.1 + b.1 - a.1))
+        let _ = key(mut e, .Ctrl, .Char('s'))
+        assert !e.unsaved
+        let kept = { render.read_text("editor/test_data/scratch.json")? } catch { render.Failed { .. } => "" }
+        assert kept == e.text() && kept.contains("[2, 0, 0]")
+        assert changed(mut e, LEVEL) == .Changed
+        assert near(place(e, 0), math.Vec3.ZERO)
+        // Not over changes of our own.
+        let _ = key(mut e, .Ctrl, .Char('d'))
+        drag(mut e, there(e, v(0.0, 1.0, 0.0)), there(e, v(1.0, 1.0, 0.0)))
+        assert changed(mut e, "{\"things\": []}") == .Nothing
+        assert e.world.all().len() == 4
+        render.write_text("editor/test_data/scratch.json", "{\"things\": []}\n") catch { render.Failed { .. } => { assert false } }
+    }
+}
+
+test "closing the window asks first when there is something to lose, also while playing" {
+    provide { render.Host } {
+        let e = begin() catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        assert close(mut e) == .Close
+        click(mut e, there(e, v(0.0, 1.0, 0.0)), .Nothing)
+        let _ = key(mut e, .Ctrl, .Char('d'))
+        assert key(mut e, .Nothing, .F { n: 2 }) == .Play && !e.open
+        assert e.update(mouse(600.0, 300.0)) == .Game
+        assert close(mut e) == .Opened && e.unsaved
+        // "Go on editing" is the button on the right, and then it asks again.
+        click(mut e, (W * 0.5 + 150.0, H * 0.5 + 20.0), .Nothing)
+        assert e.update(mouse(600.0, 300.0)) == .Nothing
+        assert close(mut e) == .Nothing
+        // "Do not save" is in the middle.
+        let i = mouse(W * 0.5, H * 0.5 + 20.0)
+        i.mouse_hit = true
+        assert e.update(i) == .Close && e.unsaved
+    }
+}

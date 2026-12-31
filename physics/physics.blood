@@ -1,0 +1,54 @@
+/// Moves a world by real physics: loose things fall, stack, tumble, roll and get pushed, and movers
+/// walk up slopes and stairs and shove what is in their way.
+///
+/// Call `physics.step` in place of `World.step`. The entities hold everything, so there is nothing to
+/// set up, restart or save here.
+namespace physics
+
+pub extern service Solver {
+    fn step(mut records: [f32], gravity: f32, ground: i32, mut hits: [f32]) -> i32 = "physics_step"
+    fn look(line: [f32], ignore: i32, mut out: [f32]) -> i32 = "physics_look"
+    fn error(mut out: [u8]) -> i32 = "physics_error"
+    fn close() = "physics_close"
+}
+
+/// Moves everything on by a 60th of a second. What hit what is then in `w.hits`.
+/// If something makes no sense, such as a size of 0, nothing moves and `w.trouble` says what.
+pub fn step(mut w: engine.World) needs { Solver } {
+    let records = w.to_physics()
+    let hits: Vec<f32> = Vec.filled<f32>(64 * 6, 0.0f32)
+    let n = Solver.step(mut records.view_of_mut(), w.gravity, if w.ground { 1 } else { 0 }, mut hits.view_of_mut())
+    if n < 0 {
+        let why: Vec<u8> = Vec.filled<u8>(256, 0u8)
+        let len = Solver.error(mut why.view_of_mut()).to_u64()
+        w.trouble = std.text.from_utf8_lossy(why.view_of()[0..len])
+        return
+    }
+    w.from_physics(records, hits.view_of()[0..n.to_u64() * 6])
+}
+
+/// The first thing a line meets.
+@derive(Copy)
+pub struct Seen {
+    /// How far along the line, from 0 to 1.
+    pub far: f32
+    pub at: math.Vec3
+    /// Which way the surface faces.
+    pub faces: math.Vec3
+    /// Which entity, or `.None` for the ground.
+    pub id: Option<engine.EntityId>
+}
+
+/// Looks from `a` to `b`, past `me`. It sees things as they were after the last step.
+pub fn look(w: engine.World, a: math.Vec3, b: math.Vec3, me: Option<engine.EntityId>) -> Option<Seen> needs { Solver } {
+    let d = b.sub(a)
+    let out: [f32; 8] = [0.0; 8]
+    let skip = match me { .Some(id) => id.number(), .None => -1 }
+    if Solver.look([a.x, a.y, a.z, d.x, d.y, d.z], skip, mut out) == 0 { return .None }
+    .Some(Seen { far: out[0], at: math.Vec3.new(out[1], out[2], out[3]), faces: math.Vec3.new(out[4], out[5], out[6]), id: w.id_at(out[7]) })
+}
+
+/// How far one can see along the way from `a` to `b`, from 0 to 1. Suits cameras and guards.
+pub fn clear_way(w: engine.World, a: math.Vec3, b: math.Vec3, me: Option<engine.EntityId>) -> f32 needs { Solver } {
+    match look(w, a, b, me) { .Some(s) => s.far, .None => 1.0 }
+}

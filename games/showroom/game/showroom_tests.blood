@@ -1,0 +1,140 @@
+/// The showroom without a window: its level, physics, menu and saved games.
+namespace showroom.game.tests
+
+/// `app` keeps the files of tests that run side by side apart.
+priv fn start(app: str) -> showroom.game.Game needs { render.Host } {
+    let _ = render.Host.app(std.bytes.of_str("Engine tests $app").view_of())
+    let _ = render.Settings.new().save()
+    let a = render.Assets.new()
+    let art = showroom.game.load(mut a)
+    let texts = render.read_texts(showroom.game.FILES) catch { render.Failed { .. } => [] }
+    showroom.game.Game.new(move art, move texts, render.GameMenu.new(true))
+}
+
+priv fn steps(mut g: showroom.game.Game, mut i: engine.Input, count: u64) needs { render.Host, physics.Solver } {
+    let a = render.Audio.new()
+    for _ in 0..count {
+        let _ = showroom.game.update(mut g, i, mut a)
+        i.end_step()
+    }
+}
+
+priv fn heights(g: showroom.game.Game, kind: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for id in g.world.of_kind(kind) { out.push(g.world.get(id).pos.y) }
+    move out
+}
+
+test "the pyramid stands until a ball hits it" {
+    provide { render.Host, physics.Solver } {
+        let g = start("pyramid")
+        assert g.problem.len() == 0
+        let i = engine.Input.new()
+        let before = heights(g, "crate")
+        assert before.len() == 10
+        steps(mut g, mut i, 240)
+        let after = heights(g, "crate")
+        for n in 0..10 { assert (after[n] - before[n]).abs() < 0.05 }
+        for n: u64 in 0..6 {
+            let .Some(b) = g.world.make("red ball", math.Vec3.new(4.4, 1.0 + n.to_f32() * 0.3, 9.0)) else { assert false }
+            g.world.edit(b, { mut e => e.vel.z = 18.0 })
+            steps(mut g, mut i, 20)
+        }
+        steps(mut g, mut i, 120)
+        assert heights(g, "crate")[9] < 2.0
+    }
+}
+
+test "walking forwards reaches the mirror and stops there" {
+    provide { render.Host, physics.Solver } {
+        let g = start("walk")
+        let i = engine.Input.new()
+        i.key_down(.Char('w'))
+        steps(mut g, mut i, 60)
+        assert g.motion.clip == "Run"
+        i.key_up(.Char('w'))
+        steps(mut g, mut i, 60)
+        assert g.motion.clip == "Idle" && g.feet().z < 9.0 && g.feet().y.abs() < 0.02
+    }
+}
+
+priv fn tap(mut g: showroom.game.Game, key: engine.Key) needs { render.Host, physics.Solver } {
+    let i = engine.Input.new()
+    i.key_down(key)
+    steps(mut g, mut i, 1)
+    i.key_up(key)
+    steps(mut g, mut i, 1)
+}
+
+test "a saved game comes back exactly, thrown balls and all, and goes on the same way" {
+    provide { render.Host, physics.Solver } {
+        let g = start("saves")
+        let i = engine.Input.new()
+        steps(mut g, mut i, 5)
+        i.key_down(.Char('f'))
+        steps(mut g, mut i, 40)
+        i.key_up(.Char('f'))
+        assert g.world.of_kind("thrown ball").len() >= 3
+        tap(mut g, .F { n: 5 })
+        let saved = g.world.save()
+        let kept = g.feet()
+        // Something quite different happens, then it is loaded into a new game.
+        i.key_down(.Char('s'))
+        steps(mut g, mut i, 100)
+        i.key_up(.Char('s'))
+        let h = start("saves")
+        tap(mut h, .F { n: 9 })
+        assert h.feet().sub(kept).length() < 0.05
+        assert h.world.of_kind("thrown ball").len() == g.world.of_kind("thrown ball").len()
+        assert h.world.save().things.len() == saved.things.len()
+        steps(mut h, mut i, 60)
+        assert h.world.trouble.len() == 0
+    }
+}
+
+test "the menu stops the game, changes settings and keeps them" {
+    provide { render.Host, physics.Solver } {
+        let g = start("menu")
+        tap(mut g, .Escape)
+        assert g.menu.open
+        let time = g.world.time
+        steps(mut g, mut engine.Input.new(), 30)
+        assert g.world.time == time
+        // Settings, then the first slider twice to the left, then ray tracing off.
+        for _ in 0..3 { tap(mut g, .Down) }
+        tap(mut g, .Enter)
+        tap(mut g, .Left)
+        tap(mut g, .Left)
+        assert g.menu.settings.volume > 0.89 && g.menu.settings.volume < 0.91
+        for _ in 0..5 { tap(mut g, .Down) }
+        tap(mut g, .Left)
+        assert g.menu.settings.rays == 0
+        assert render.Settings.load() == g.menu.settings
+        tap(mut g, .Escape)
+        tap(mut g, .Escape)
+        assert !g.menu.open
+        // Quitting asks first.
+        tap(mut g, .Escape)
+        for _ in 0..5 { tap(mut g, .Down) }
+        let i = engine.Input.new()
+        i.key_down(.Enter)
+        assert showroom.game.update(mut g, i, mut render.Audio.new()) == .Continue
+        assert showroom.game.update(mut g, i, mut render.Audio.new()) == .Quit
+    }
+}
+
+test "the camera stays on this side of walls" {
+    provide { render.Host, physics.Solver } {
+        let g = start("camera")
+        let .Some(me) = g.world.named("nobody") else {
+            let who = g.world.of_kind("start")[0]
+            g.world.edit(who, { mut e => e.pos = math.Vec3.new(0.0, 0.0, 24.0) })
+            steps(mut g, mut engine.Input.new(), 3)
+            let s = render.Scene.new()
+            showroom.game.draw(g, mut s)
+            assert s.eye.z < 24.61
+            return
+        }
+        assert !g.world.alive(me)
+    }
+}

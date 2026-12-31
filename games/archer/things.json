@@ -1,0 +1,30 @@
+{
+  "things": [
+    {"kind": "start", "body": {"how": "mover", "size": [0.5, 1.65, 0.5], "weight": 55}},
+    {"kind": "slime", "body": {"how": "mover", "size": [0.95, 1.1, 0.95], "weight": 90}},
+    {"kind": "small-slime", "body": {"how": "mover", "size": [0.55, 0.62, 0.55], "weight": 30}},
+    {"kind": "blue-reaper", "body": {"how": "mover", "size": [0.8, 1.95, 0.8], "weight": 50}},
+    {"kind": "purple-reaper", "body": {"how": "mover", "size": [1.3, 2.9, 1.3], "weight": 400}},
+    {"kind": "spawn"},
+    {"kind": "shrine", "body": {"how": "solid", "size": [1.7, 0.48, 1.7]}},
+    {"kind": "guardian", "body": {"how": "solid", "size": [0.9, 1.1, 0.9]}},
+    {"kind": "block", "body": {"how": "solid"}},
+    {"kind": "crate", "size": [0.8, 0.8, 0.8], "look": [{"mesh": "box", "texture": "wood", "color": "#ffffff"}], "body": {"how": "loose", "weight": 22}},
+    {"kind": "cask", "body": {"how": "loose", "shape": "tube", "size": [0.64, 0.67, 0.64], "weight": 26}},
+    {"kind": "wall", "body": {"how": "solid", "size": [6, 4.5, 0.6]}},
+    {"kind": "side-wall", "body": {"how": "solid", "size": [0.6, 4.5, 6]}},
+    {"kind": "low-wall", "body": {"how": "solid", "size": [2.6, 1.05, 0.55]}},
+    {"kind": "hall"},
+    {"kind": "basin", "body": {"how": "solid", "size": [2.2, 2.6, 2.8]}},
+    {"kind": "torii"},
+    {"kind": "post", "body": {"how": "solid", "size": [0.6, 5, 0.6], "shape": "tube"}},
+    {"kind": "stone-lantern", "body": {"how": "solid", "size": [0.62, 2.2, 0.62]}},
+    {"kind": "lantern", "body": {"how": "solid", "size": [0.4, 2.6, 0.4]}},
+    {"kind": "maple-red", "body": {"how": "solid", "size": [0.6, 3, 0.6], "shape": "tube"}},
+    {"kind": "maple-gold", "body": {"how": "solid", "size": [0.6, 3, 0.6], "shape": "tube"}},
+    {"kind": "pine", "body": {"how": "solid", "size": [0.6, 4, 0.6], "shape": "tube"}},
+    {"kind": "bamboo", "body": {"how": "solid", "size": [2.2, 4, 2.2], "shape": "tube"}},
+    {"kind": "rock-a", "body": {"how": "solid", "size": [1.9, 1.0, 1.6]}},
+    {"kind": "rock-b", "body": {"how": "solid", "size": [1.2, 0.75, 1.0]}}
+  ]
+}

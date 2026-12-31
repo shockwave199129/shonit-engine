@@ -1,0 +1,273 @@
+/// Keyboard, mouse and gamepad state for one update step.
+namespace engine
+
+/// The time one update covers: games step 60 times a second, whatever the screen does.
+pub const STEP: f32 = 0.016666668
+
+/// Whether the game keeps going after an update.
+@derive(Copy, Eq)
+pub enum Next { Continue, Quit }
+
+@derive(Copy, Eq)
+pub enum Key {
+    Left, Right, Up, Down
+    Space, Enter, Escape, Tab, Backspace, Shift
+    /// F1 to F12.
+    F { n: u32 }
+    /// A letter, digit or symbol key, written in lower case: `.Char('w')`.
+    Char { ch: u32 }
+    /// Gamepad buttons, named as on an Xbox pad. On a PlayStation pad, A is the cross, B the circle, X
+    /// the square and Y the triangle.
+    PadA, PadB, PadX, PadY, PadBack, PadStart, PadLeftBumper, PadRightBumper
+    PadUp, PadDown, PadLeft, PadRight
+    /// The triggers count as pressed from halfway, and the sticks can be pressed too.
+    PadLeftTrigger, PadRightTrigger, PadLeftStick, PadRightStick
+    MouseLeft, MouseMiddle, MouseRight
+    Ctrl, Alt, Delete
+    /// No key at all.
+    Nothing
+}
+
+/// Gamepad buttons are key numbers from here up.
+priv const PAD: i32 = 0x200000
+priv const TRIGGER: i32 = 0x200040
+/// And mouse buttons from here.
+priv const MOUSE: i32 = 0x300000
+priv const MOUSE_LEFT: i32 = 0x300001
+priv const MOUSE_RIGHT: i32 = 0x300003
+
+priv fn code_of(k: Key) -> i32 {
+    match k {
+        .Up => 63232, .Down => 63233, .Left => 63234, .Right => 63235
+        .Space => 32, .Enter => 13, .Escape => 27, .Tab => 9, .Backspace => 127, .Shift => 63272
+        .F { n } => 63235 + n.to_i32()
+        .PadA => PAD, .PadB => PAD + 1, .PadX => PAD + 2, .PadY => PAD + 3, .PadBack => PAD + 4, .PadStart => PAD + 6
+        .PadLeftBumper => PAD + 9, .PadRightBumper => PAD + 10
+        .PadUp => PAD + 11, .PadDown => PAD + 12, .PadLeft => PAD + 13, .PadRight => PAD + 14
+        .PadLeftTrigger => TRIGGER, .PadRightTrigger => TRIGGER + 1, .PadLeftStick => PAD + 7, .PadRightStick => PAD + 8
+        .MouseLeft => MOUSE_LEFT, .MouseMiddle => MOUSE + 2, .MouseRight => MOUSE_RIGHT
+        .Ctrl => 63273, .Alt => 63274, .Delete => 63276, .Nothing => 0
+        .Char { ch } => lower(ch.to_i32())
+    }
+}
+
+/// ASCII letters to lower case, so holding Shift does not change which key is down.
+priv fn lower(c: i32) -> i32 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+pub struct Input {
+    priv held: Vec<i32> = []
+    priv hit: Vec<i32> = []
+    priv texts: Vec<(u64, str)> = []
+    /// The window size. The renderer fills this in.
+    pub view_w: f32 = 1280.0
+    pub view_h: f32 = 720.0
+    /// Mouse position in the window.
+    pub mouse_x: f32 = 0.0
+    pub mouse_y: f32 = 0.0
+    /// Mouse movement since the last update.
+    pub mouse_dx: f32 = 0.0
+    pub mouse_dy: f32 = 0.0
+    pub wheel: f32 = 0.0
+    /// True while the left mouse button is held.
+    pub mouse_down: bool = false
+    /// True while the right mouse button is held.
+    pub mouse_right: bool = false
+    /// True only on the update where the left button went down.
+    pub mouse_hit: bool = false
+    /// The player closes the window, and the scene asked to be told with `ask_close`.
+    pub closing: bool = false
+    /// True while a gamepad is connected.
+    pub pad: bool = false
+    /// The left stick, from -1 to 1. Right and down are positive.
+    pub stick_x: f32 = 0.0
+    pub stick_y: f32 = 0.0
+    /// The right stick.
+    pub look_x: f32 = 0.0
+    pub look_y: f32 = 0.0
+    /// The triggers, from 0 to 1.
+    pub left_trigger: f32 = 0.0
+    pub right_trigger: f32 = 0.0
+    priv raw: [f32; 6] = [0.0; 6]
+    /// The right mouse button and the triggers in the step before, to tell when they go down.
+    priv was: [bool; 3] = [false; 3]
+}
+
+pub fn Input.new() -> Input { Input {} }
+
+/// True while `k` is held.
+pub fn Input.down(i: Input, k: Key) -> bool { i.code_down(code_of(k)) }
+
+/// True only on the update where `k` went down. Holding the key does not repeat it.
+pub fn Input.pressed(i: Input, k: Key) -> bool { i.code_hit(code_of(k)) }
+
+fn Input.code_down(i: Input, code: i32) -> bool {
+    if code == MOUSE_LEFT { i.mouse_down } else if code == MOUSE_RIGHT { i.mouse_right } else if code == TRIGGER { i.left_trigger > 0.5 } else if code == TRIGGER + 1 { i.right_trigger > 0.5 } else { has(i.held, code) }
+}
+
+fn Input.code_hit(i: Input, code: i32) -> bool {
+    if code == MOUSE_LEFT { return i.mouse_hit }
+    for (n, one) in [(0u64, MOUSE_RIGHT), (1, TRIGGER), (2, TRIGGER + 1)] { if code == one { return i.code_down(code) && !i.was[n] } }
+    has(i.hit, code)
+}
+
+/// The key or mouse button that went down in this step or, with `pad`, the gamepad button.
+pub fn Input.any_hit(i: Input, pad: bool) -> Option<i32> {
+    for c in if pad { [TRIGGER, TRIGGER + 1] } else { [MOUSE_LEFT, MOUSE_RIGHT] } { if i.code_hit(c) { return .Some(c) } }
+    for c in i.hit { if (c >= PAD && c < MOUSE) == pad { return .Some(c) } }
+    .None
+}
+
+/// The letters, digits and signs that were typed in this step. Holding a key does not repeat it.
+pub fn Input.typed(i: Input) -> str {
+    let out: Vec<u8> = []
+    let big = i.down(.Shift)
+    for c in i.hit {
+        if c >= 97 && c <= 122 { out.push((if big { c - 32 } else { c }).to_u8()) }
+        else if c == 45 && big { out.push(95u8) }
+        else if c >= 32 && c < 127 { out.push(c.to_u8()) }
+        else if c >= 63300 && c <= 63309 { out.push((c - 63252).to_u8()) }
+        else if c == 63311 { out.push(45u8) }
+        else if c == 63314 { out.push(46u8) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// -1, 0 or 1 from A/D, the Left/Right arrows and the gamepad's cross.
+pub fn Input.keys_x(i: Input) -> f32 {
+    axis(i.down(.Left) || i.down(.Char('a')) || i.down(.PadLeft), i.down(.Right) || i.down(.Char('d')) || i.down(.PadRight))
+}
+
+/// -1 (up or forward), 0 or 1 (down or back) from W/S, the Up/Down arrows and the gamepad's cross.
+pub fn Input.keys_y(i: Input) -> f32 {
+    axis(i.down(.Up) || i.down(.Char('w')) || i.down(.PadUp), i.down(.Down) || i.down(.Char('s')) || i.down(.PadDown))
+}
+
+/// Left (-1) to right (1), from the keys or else the left stick.
+pub fn Input.axis_x(i: Input) -> f32 {
+    let k = i.keys_x()
+    if k != 0.0 { k } else { i.stick_x }
+}
+
+/// Up or forward (-1) to down or back (1), from the keys or else the left stick.
+pub fn Input.axis_y(i: Input) -> f32 {
+    let k = i.keys_y()
+    if k != 0.0 { k } else { i.stick_y }
+}
+
+/// Which way to move on a flat map. Moving on both axes is no faster than moving on one.
+pub fn Input.walk(i: Input) -> (f32, f32) {
+    let (x, y) = (i.axis_x(), i.axis_y())
+    let len = std.f32.sqrt(x * x + y * y)
+    if len > 1.0 { (x / len, y / len) } else { (x, y) }
+}
+
+priv fn axis(neg: bool, pos: bool) -> f32 {
+    if neg == pos { 0.0 } else if neg { -1.0 } else { 1.0 }
+}
+
+priv fn has(xs: Vec<i32>, c: i32) -> bool {
+    for x in xs { if x == c { return true } }
+    false
+}
+
+/// Records a key going down. Tests can call this to play a game without a window.
+pub fn Input.key_down(mut i: Input, k: Key) { i.press_code(code_of(k)) }
+
+/// Records a key coming up.
+pub fn Input.key_up(mut i: Input, k: Key) { i.release_code(code_of(k)) }
+
+/// The same by key number, as the window reports it.
+pub fn Input.press_code(mut i: Input, code: i32) {
+    let c = lower(code)
+    if !has(i.held, c) {
+        i.held.push(c)
+        i.hit.push(c)
+    }
+}
+
+pub fn Input.release_code(mut i: Input, code: i32) {
+    let c = lower(code)
+    i.held.retain { x => x != c }
+}
+
+/// Forgets every held key, because keys let go outside the window are never reported.
+pub fn Input.release_all(mut i: Input) {
+    i.held.clear()
+    i.mouse_down = false
+    i.mouse_right = false
+    i.raw = [0.0; 6]
+    i.set_sticks()
+}
+
+/// Records where a stick or trigger is: 0 and 1 the left stick, 2 and 3 the right one, 4 and 5 the
+/// triggers. `value` goes from -1 to 1.
+pub fn Input.pad_moved(mut i: Input, which: i32, value: f32) {
+    if which < 0 || which > 5 { return }
+    i.raw[which.to_u64()] = std.num.clamp<f32>(value, -1.0, 1.0)
+    i.set_sticks()
+}
+
+/// Records that gamepads were plugged in or pulled out, leaving `count`.
+pub fn Input.pads_changed(mut i: Input, count: i32) {
+    i.pad = count > 0
+    if i.pad { return }
+    // A gamepad that is gone cannot let go of its buttons.
+    i.held.retain { x => x < PAD || x >= MOUSE }
+    i.raw = [0.0; 6]
+    i.set_sticks()
+}
+
+priv fn Input.set_sticks(mut i: Input) {
+    let (lx, ly) = settle(i.raw[0], i.raw[1])
+    let (rx, ry) = settle(i.raw[2], i.raw[3])
+    i.stick_x = lx
+    i.stick_y = ly
+    i.look_x = rx
+    i.look_y = ry
+    i.left_trigger = std.num.max<f32>(i.raw[4], 0.0)
+    i.right_trigger = std.num.max<f32>(i.raw[5], 0.0)
+}
+
+/// Sticks rarely rest exactly in the middle, so the first fifth counts as still. Past that the value
+/// grows from 0, so slow walking works.
+priv fn settle(x: f32, y: f32) -> (f32, f32) {
+    let len = std.f32.sqrt(x * x + y * y)
+    if len < 0.2 { return (0.0, 0.0) }
+    let want = std.num.min<f32>((len - 0.2) / 0.75, 1.0)
+    (x / len * want, y / len * want)
+}
+
+pub fn Input.move_mouse(mut i: Input, x: f32, y: f32) {
+    i.mouse_dx += x - i.mouse_x
+    i.mouse_dy += y - i.mouse_y
+    i.mouse_x = x
+    i.mouse_y = y
+}
+
+/// The new text of a watched file, on the update after it was saved. `n` is its place in the list the
+/// game started with.
+pub fn Input.new_text(i: Input, n: u64) -> Option<str> {
+    let found: Option<str> = .None
+    for (m, text) in i.texts { if m == n { found = .Some(text.clone()) } }
+    found
+}
+
+/// Records that a watched file was saved. Tests can call this too.
+pub fn Input.file_changed(mut i: Input, n: u64, text: str) { i.texts.push((n, text.clone())) }
+
+/// Clears the one-step values after an update has seen them.
+pub fn Input.turn_mouse(mut i: Input, dx: f32, dy: f32) {
+    i.mouse_dx += dx
+    i.mouse_dy += dy
+}
+
+pub fn Input.end_step(mut i: Input) {
+    i.closing = false
+    i.hit.clear()
+    i.texts.clear()
+    i.mouse_dx = 0.0
+    i.mouse_dy = 0.0
+    i.wheel = 0.0
+    i.was = [i.mouse_right, i.left_trigger > 0.5, i.right_trigger > 0.5]
+    i.mouse_hit = false
+}

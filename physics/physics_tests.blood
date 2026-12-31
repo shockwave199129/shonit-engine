@@ -1,0 +1,194 @@
+/// Real physics, checked by what ends up where.
+namespace physics.tests
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn thing(kind: str, how: engine.How, pos: math.Vec3, size: math.Vec3) -> engine.Entity {
+    engine.Entity { kind: kind.clone(), pos, body: .Some(engine.Collider { how, size, at: math.Vec3.ZERO }) }
+}
+
+priv fn earth() -> engine.World {
+    let w = engine.World.new()
+    w.gravity = 10.0
+    move w
+}
+
+priv fn run(mut w: engine.World, steps: u64) needs { physics.Solver } { for _ in 0..steps { physics.step(mut w) } }
+
+priv fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+
+test "ten crates stay stacked, and fall asleep" {
+    let w = earth()
+    let ids: Vec<engine.EntityId> = []
+    for n: u64 in 0..10 { ids.push(w.spawn(thing("crate", .Loose, v(0.0, n.to_f32() * 1.01, 0.0), math.Vec3.ONE))) }
+    provide { physics.Solver } {
+        run(mut w, 400)
+        for n in 0..10 {
+            let e = w.get(ids[n])
+            assert near(e.pos.y, n.to_f32(), 0.06) && near(e.pos.x, 0.0, 0.05) && near(e.pos.z, 0.0, 0.05)
+        }
+        let before = w.get(ids[9]).pos
+        run(mut w, 60)
+        assert w.get(ids[9]).pos == before
+    }
+}
+
+test "a falling thing lands where it should, is heard once it hits, and a ball bounces" {
+    let w = earth()
+    let box = w.spawn(thing("crate", .Loose, v(0.0, 5.0, 0.0), math.Vec3.ONE))
+    let ball = w.spawn(engine.Entity { kind: "ball", pos: v(4.0, 5.0, 0.0), body: .Some(engine.Collider { how: .Loose, size: math.Vec3.ONE, at: math.Vec3.ZERO, shape: .Ball, bounce: 0.8 }) })
+    provide { physics.Solver } {
+        // It takes one second to fall 5 metres.
+        run(mut w, 50)
+        assert w.get(box).pos.y > 1.0
+        let (heard, high): (u64, f32) = (0, 0.0)
+        for n: u64 in 0..100 {
+            physics.step(mut w)
+            for h in w.hits { if (h.a == .Some(box) || h.b == .Some(box)) && h.speed > 5.0 { heard += 1 } }
+            if n > 25 { high = std.num.max<f32>(high, w.get(ball).pos.y) }
+        }
+        assert near(w.get(box).pos.y, 0.0, 0.02) && heard == 1
+        assert high > 2.0 && high < 4.5
+    }
+}
+
+priv fn person(pos: math.Vec3) -> engine.Entity { thing("person", .Mover, pos, v(0.6, 1.8, 0.6)) }
+
+priv fn stroll(mut w: engine.World, me: engine.EntityId, x: f32, steps: u64) needs { physics.Solver } {
+    for _ in 0..steps {
+        w.edit(me, { mut e => e.vel = v(x, e.vel.y, 0.0) })
+        physics.step(mut w)
+    }
+}
+
+test "a walker is stopped by a wall, climbs steps and a slope, and does not climb a cliff" {
+    provide { physics.Solver } {
+        let w = earth()
+        let me = w.spawn(person(v(0.0, 0.0, 0.0)))
+        let _ = w.spawn(thing("wall", .Solid, v(3.0, 0.0, 0.0), v(1.0, 3.0, 4.0)))
+        stroll(mut w, me, 3.0, 120)
+        assert near(w.get(me).pos.x, 2.2, 0.03) && near(w.get(me).pos.y, 0.0, 0.02) && w.get(me).grounded
+
+        let w = earth()
+        let me = w.spawn(person(v(0.0, 0.0, 0.0)))
+        for n: u64 in 0..5 { let _ = w.spawn(thing("step", .Solid, v(4.0 + n.to_f32() * 0.4, 0.0, 0.0), v(4.0, 0.25 * (n.to_f32() + 1.0), 4.0))) }
+        stroll(mut w, me, 3.0, 90)
+        assert near(w.get(me).pos.y, 1.25, 0.03) && near(w.get(me).pos.x, 4.35, 0.2)
+
+        // A slope of 30 degrees is fine and one of 60 is not.
+        for (steep, climbs) in [(30.0f32, true), (60.0, false)] {
+            let w = earth()
+            let me = w.spawn(person(v(0.0, 0.0, 0.0)))
+            let slope = thing("slope", .Solid, v(5.0, -1.0, 0.0), v(8.0, 1.0, 4.0))
+            slope.lean = math.Quat.from_rotation_z(steep * 0.017453292)
+            let _ = w.spawn(slope)
+            stroll(mut w, me, 3.0, 155)
+            assert (w.get(me).pos.y > 1.0) == climbs
+            if climbs {
+                // Standing still on it does not slide.
+                stroll(mut w, me, 0.0, 10)
+                let at = w.get(me).pos
+                stroll(mut w, me, 0.0, 120)
+                assert near(w.get(me).pos.x, at.x, 0.02) && w.get(me).grounded
+            }
+        }
+    }
+}
+
+test "a walker pushes a light crate, but not a very heavy one, and can stand on one" {
+    provide { physics.Solver } {
+        for (weight, gives_way) in [(20.0f32, true), (3000.0, false)] {
+            let w = earth()
+            let me = w.spawn(person(v(0.0, 0.0, 0.0)))
+            let box = w.spawn(engine.Entity { kind: "crate", pos: v(1.5, 0.0, 0.0), body: .Some(engine.Collider { how: .Loose, size: math.Vec3.ONE, at: math.Vec3.ZERO, weight }) })
+            stroll(mut w, me, 3.0, 120)
+            assert (w.get(box).pos.x > 3.0) == gives_way
+            assert w.get(me).pos.x < w.get(box).pos.x - 0.7
+        }
+        let w = earth()
+        let box = w.spawn(thing("crate", .Loose, v(0.0, 0.0, 0.0), math.Vec3.ONE))
+        let me = w.spawn(person(v(0.1, 2.0, 0.0)))
+        stroll(mut w, me, 0.0, 200)
+        assert near(w.get(me).pos.y, 1.0, 0.03) && near(w.get(box).pos.x, 0.0, 0.02) && w.get(me).grounded
+    }
+}
+
+test "a jump goes up and comes down, and a lift carries a walker and a crate" {
+    provide { physics.Solver } {
+        let w = earth()
+        let me = w.spawn(person(v(0.0, 0.0, 0.0)))
+        run(mut w, 5)
+        w.edit(me, { mut e => e.vel.y = 5.0 })
+        let high: f32 = 0.0
+        for _ in 0..70 {
+            physics.step(mut w)
+            high = std.num.max<f32>(high, w.get(me).pos.y)
+        }
+        assert near(high, 1.25, 0.08) && near(w.get(me).pos.y, 0.0, 0.02) && w.get(me).grounded
+
+        let w = earth()
+        let lift = thing("lift", .Solid, v(0.0, 0.0, 0.0), v(4.0, 0.5, 4.0))
+        lift.trip = .Some(engine.Trip { from: v(0.0, 0.0, 0.0), to: v(3.0, 4.0, 0.0), seconds: 3.0 })
+        let _ = w.spawn(lift)
+        let me = w.spawn(person(v(-1.0, 0.5, 0.0)))
+        let box = w.spawn(thing("crate", .Loose, v(1.0, 0.5, 0.0), math.Vec3.ONE))
+        run(mut w, 180)
+        assert near(w.get(me).pos.y, 4.5, 0.06) && near(w.get(me).pos.x, 2.0, 0.15)
+        assert near(w.get(box).pos.y, 4.5, 0.06) && near(w.get(box).pos.x, 4.0, 0.2)
+    }
+}
+
+test "looking along a line finds the nearest thing and its side" {
+    provide { physics.Solver } {
+        let w = earth()
+        let me = w.spawn(person(v(0.0, 0.0, 0.0)))
+        let box = w.spawn(thing("wall", .Solid, v(5.0, 0.0, 0.0), v(2.0, 3.0, 2.0)))
+        run(mut w, 1)
+        let .Some(s) = physics.look(w, v(0.0, 1.0, 0.0), v(8.0, 1.0, 0.0), .Some(me)) else { assert false }
+        assert s.id == .Some(box) && near(s.far, 0.5, 0.001) && near(s.faces.x, -1.0, 0.001)
+        assert physics.clear_way(w, v(0.0, 1.0, 0.0), v(0.0, 1.0, 9.0), .Some(me)) == 1.0
+        let .Some(down) = physics.look(w, v(2.0, 1.0, 5.0), v(2.0, -1.0, 5.0), .None) else { assert false }
+        assert down.id == .None && near(down.at.y, 0.0, 0.001)
+    }
+}
+
+test "the same start always ends the same way, and a world can be swapped for another" {
+    provide { physics.Solver } {
+        let ends: Vec<math.Vec3> = []
+        for _ in 0..2 {
+            let w = earth()
+            for n: u64 in 0..12 { let _ = w.spawn(thing("crate", .Loose, v((n % 3).to_f32() * 0.4, n.to_f32() * 1.2, 0.0), math.Vec3.ONE)) }
+            let last = w.all()[11]
+            run(mut w, 200)
+            ends.push(w.get(last).pos)
+            // Something quite different in between.
+            let other = earth()
+            let _ = other.spawn(person(v(0.0, 0.0, 0.0)))
+            run(mut other, 3)
+        }
+        assert ends[0] == ends[1]
+    }
+}
+
+test "a blast throws loose things away and leaves the rest" {
+    provide { physics.Solver } {
+        let w = earth()
+        let close = w.spawn(thing("crate", .Loose, v(1.0, 0.0, 0.0), v(0.5, 0.5, 0.5)))
+        let far = w.spawn(thing("crate", .Loose, v(30.0, 0.0, 0.0), v(0.5, 0.5, 0.5)))
+        run(mut w, 30)
+        w.blast(v(0.0, 0.0, 0.0), 5.0, 8.0)
+        run(mut w, 60)
+        assert w.get(close).pos.x > 2.0 && near(w.get(far).pos.x, 30.0, 0.01)
+    }
+}
+
+test "a body that makes no sense is reported" {
+    provide { physics.Solver } {
+        let w = earth()
+        let e = thing("crate", .Loose, v(0.0, 0.0, 0.0), math.Vec3.ONE)
+        e.vel.x = 1.0f32 / 0.0
+        let _ = w.spawn(e)
+        run(mut w, 1)
+        assert w.trouble.contains("number")
+    }
+}

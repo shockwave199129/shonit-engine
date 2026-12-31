@@ -1,0 +1,55 @@
+{
+  "things": [
+    {"kind": "start",
+     "body": {"how": "mover", "size": [0.6, 1.7, 0.6]}},
+
+    {"kind": "statue",
+     "body": {"how": "solid", "size": [0.9, 1.1, 0.9]}},
+
+    {"kind": "wall",
+     "body": {"how": "solid"}},
+
+    {"kind": "mirror",
+     "look": [{"mesh": "box", "texture": "dull", "color": "#2b2d31"},
+              {"mesh": "box", "texture": "mirror", "color": "#f2f4f5", "at": [0, 0.03, 0.02], "size": [0.94, 0.94, 1]}],
+     "body": {"how": "solid"}},
+
+    {"kind": "chrome ball",
+     "look": [{"mesh": "ball", "texture": "mirror", "color": "#f4f4f4"}],
+     "body": {"how": "loose", "shape": "ball", "weight": 60, "bounce": 0.3}},
+
+    {"kind": "gold ball",
+     "look": [{"mesh": "ball", "texture": "polished", "color": "#ffc861"}],
+     "body": {"how": "loose", "shape": "ball", "weight": 45, "bounce": 0.3}},
+
+    {"kind": "red ball",
+     "look": [{"mesh": "ball", "texture": "glossy", "color": "#d6322b"}],
+     "body": {"how": "loose", "shape": "ball", "weight": 6, "bounce": 0.75}},
+
+    {"kind": "thrown ball", "size": [0.3, 0.3, 0.3],
+     "look": [{"mesh": "ball", "texture": "glossy", "color": "#2f8fd8"}],
+     "body": {"how": "loose", "shape": "ball", "weight": 5, "bounce": 0.6}},
+
+    {"kind": "crate", "size": [0.8, 0.8, 0.8],
+     "look": [{"mesh": "box", "texture": "wood", "color": "#ffffff"}],
+     "body": {"how": "loose", "weight": 22}},
+
+    {"kind": "barrel", "size": [0.6, 0.9, 0.6],
+     "look": [{"mesh": "tube", "texture": "painted", "color": "#2c6e8f"},
+              {"mesh": "tube", "texture": "polished", "color": "#b9bec2", "at": [0, 0.22, 0], "size": [1.03, 0.05, 1.03]},
+              {"mesh": "tube", "texture": "polished", "color": "#b9bec2", "at": [0, 0.73, 0], "size": [1.03, 0.05, 1.03]}],
+     "body": {"how": "loose", "shape": "tube", "weight": 30}},
+
+    {"kind": "ramp",
+     "look": [{"mesh": "box", "texture": "dull", "color": "#c9a06a"}],
+     "body": {"how": "solid", "grip": 0.8}},
+
+    {"kind": "lift",
+     "look": [{"mesh": "box", "texture": "painted", "color": "#e0a32e"}],
+     "body": {"how": "solid", "grip": 0.9}},
+
+    {"kind": "plinth",
+     "look": [{"mesh": "box", "texture": "dull", "color": "#d8d4cc"}],
+     "body": {"how": "solid"}}
+  ]
+}

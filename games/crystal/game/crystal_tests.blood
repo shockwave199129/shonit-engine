@@ -1,0 +1,235 @@
+namespace crystal.game.tests
+
+/// Starts a real island.
+priv fn start(number: u64) -> crystal.game.Game needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let texts = render.read_texts(crystal.game.FILES)?
+    crystal.game.Game.new(crystal.game.load(mut a), move texts, number)
+}
+
+/// What the game says about an island with these things on it.
+priv fn mistake(things: str) -> str needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let kinds = render.read_text(crystal.game.FILES[0])?
+    crystal.game.Game.new(crystal.game.load(mut a), [move kinds, "{\"things\": [$things]}"], 1).problem
+}
+
+test "every island loads" {
+    for n: u64 in 1..3 {
+        let g = provide { render.Host } { start(n)? }
+        assert g.problem == "" && g.left() == g.total && g.total >= 5
+    }
+}
+
+test "mistakes in an island are explained" {
+    let here = "\"at\": [0, 0, 0]}"
+    let (none, no_crystal, unknown) = provide { render.Host } { (
+        mistake("")?, mistake("{\"kind\": \"start\", $here")?,
+        mistake("{\"kind\": \"start\", $here, {\"kind\": \"crystal\", $here, {\"kind\": \"rok\", $here")?,
+    ) }
+    assert none.contains("start") && no_crystal.contains("crystal") && unknown.contains("rok")
+}
+
+test "the player rests on the ground, jumps and lands" {
+    let g = provide { render.Host } { start(1)? }
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    for _ in 0..5 { let _ = crystal.game.update(mut g, i, mut a) }
+    assert g.feet().y == 0.0
+    i.key_down(.Space)
+    let _ = crystal.game.update(mut g, i, mut a)
+    i.end_step()
+    let top: f32 = 0.0
+    for _ in 0..90 {
+        let _ = crystal.game.update(mut g, i, mut a)
+        if g.feet().y > top { top = g.feet().y }
+    }
+    // Every step up between blocks is 1.2 high, so a jump has to clear that.
+    assert top > 1.5 && top < 2.6 && g.feet().y < 0.001
+    // One jump, one landing, and silence while standing still.
+    assert a.asked(g.art.jump) == 1 && a.asked(g.art.land) == 1
+}
+
+test "walking forward stops at the first block, and jumping reaches its crystal" {
+    let g = provide { render.Host } { start(1)? }
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    i.key_down(.Char('w'))
+    for _ in 0..120 { let _ = crystal.game.update(mut g, i, mut a) }
+    assert g.feet().z > 7.5 && g.left() == 9
+    i.key_down(.Space)
+    for _ in 0..60 {
+        if g.feet().z < 6.3 { i.key_up(.Char('w')) }
+        let _ = crystal.game.update(mut g, i, mut a)
+        i.end_step()
+    }
+    assert g.feet().y == 1.0 && g.left() == 8 && a.asked(g.art.chime) == 1
+}
+
+test "nobody can leave an island with ground" {
+    let g = provide { render.Host } { start(1)? }
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    i.key_down(.Char('s'))
+    for _ in 0..600 { let _ = crystal.game.update(mut g, i, mut a) }
+    assert g.feet().z <= 19.0
+}
+
+test "falling off the sky island brings the player home" {
+    let g = provide { render.Host } { start(2)? }
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    i.key_down(.Char('s'))
+    for _ in 0..70 { let _ = crystal.game.update(mut g, i, mut a) }
+    i.key_up(.Char('s'))
+    for _ in 0..120 { let _ = crystal.game.update(mut g, i, mut a) }
+    assert a.asked(g.art.fell) == 1 && g.feet().y == 1.0 && g.feet().z.abs() < 0.01
+}
+
+test "the stick walks forward and sideways, and A jumps" {
+    let g = provide { render.Host } { start(1)? }
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    let _ = crystal.game.update(mut g, i, mut a)
+    i.pads_changed(1)
+    i.pad_moved(0, 1.0)
+    for _ in 0..20 { let _ = crystal.game.update(mut g, i, mut a) }
+    // Facing away from the camera, right is towards positive x.
+    assert g.feet().x > 2.0 && (g.feet().z - 12.0).abs() < 0.01 && g.turn == 0.0
+    i.pad_moved(0, 0.0)
+    i.pad_moved(1, -1.0)
+    i.key_down(.PadA)
+    let _ = crystal.game.update(mut g, i, mut a)
+    assert g.feet().z < 12.0 && g.feet().y > 0.0
+}
+
+test "saving a file keeps the player where they stood, and fixing a mistake carries on" {
+    let g = provide { render.Host } { start(1)? }
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    i.key_down(.Char('w'))
+    for _ in 0..20 {
+        let _ = crystal.game.update(mut g, i, mut a)
+        i.end_step()
+    }
+    i.key_up(.Char('w'))
+    let z = g.feet().z
+    let small = "{\"things\": [{\"kind\": \"start\", \"at\": [0, 0, 0]}, {\"kind\": \"crystal\", \"at\": [9, 1, 9]}]}"
+    i.file_changed(1, small)
+    let _ = crystal.game.update(mut g, i, mut a)
+    i.end_step()
+    assert g.left() == 1 && (g.feet().z - z).abs() < 0.01 && z < 11.0
+    i.file_changed(0, "{\"things\": [}")
+    let _ = crystal.game.update(mut g, i, mut a)
+    i.end_step()
+    assert g.problem.contains("file of kinds")
+    i.file_changed(0, provide { render.Host } { render.read_text(crystal.game.FILES[0])? })
+    let _ = crystal.game.update(mut g, i, mut a)
+    assert g.problem == "" && g.left() == 1
+}
+
+test "the whole island is drawn, with matching things grouped" {
+    let g = provide { render.Host } { start(1)? }
+    let f = render.Scene.new()
+    crystal.game.draw(g, mut f)
+    let b = f.batched()
+    // Floor, block, trunk, leaves, two crystal halves, body, head and shadow.
+    assert b.batches.len() == 9 * 5
+    // 1 floor, 9 blocks, 8 trees and 9 crystals of two parts, 2 for the player, 1 shadow.
+    assert b.copies.len() == (1 + 9 + 16 + 18 + 2 + 1) * 20
+}
+
+/// The box of a named thing.
+priv fn space(g: crystal.game.Game, name: str) -> engine.Box3 {
+    let none = engine.Box3.standing(0.0, 0.0, 0.0, 0.1, 0.1, 0.1)
+    let .Some(id) = g.world.named(name) else { return none }
+    g.world.get(id).space() ?? none
+}
+
+/// How far apart two boxes are, seen from above.
+priv fn gap(a: engine.Box3, b: engine.Box3) -> f32 {
+    let x = std.num.max<f32>(std.num.max<f32>(a.lo.x - b.hi.x, b.lo.x - a.hi.x), 0.0)
+    let z = std.num.max<f32>(std.num.max<f32>(a.lo.z - b.hi.z, b.lo.z - a.hi.z), 0.0)
+    std.f32.sqrt(x * x + z * z)
+}
+
+/// A robot that uses only the keys a player has. It walks from each named thing to the next, waits for
+/// platforms to come close, and jumps at the edge.
+test "the sky island can be finished" {
+    let g = provide { render.Host } { start(2)? }
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    let route = ["home", "first", "ferry", "launch", "tower", "high ferry", "far tower", "lift", "end"]
+    let at: u64 = 0
+    for _ in 0..60 * 90 {
+        if g.done_at > 0.0 { break }
+        let p = g.feet()
+        let here = space(g, route[at])
+        let last = at + 1 >= route.len()
+        let next = if last { here } else { space(g, route[at + 1]) }
+        let standing = (p.y - here.hi.y).abs() < 0.06
+        let on = p.x > next.lo.x - 0.3 && p.x < next.hi.x + 0.3 && p.z > next.lo.z - 0.3 && p.z < next.hi.z + 0.3
+        if !last && on && (p.y - next.hi.y).abs() < 0.06 {
+            // Look around again from the new place before doing anything.
+            at += 1
+            continue
+        }
+        // Collect what is on this block, then go for the next when it is near enough.
+        let goal = next.lo.add(next.hi).scale(0.5)
+        let ready = gap(here, next) < 2.7 && (next.hi.y - here.hi.y < 1.2 || route[at] == "launch")
+        if standing && !(ready && at + 1 < route.len()) { goal = here.lo.add(here.hi).scale(0.5) }
+        let busy = false
+        if standing {
+            for c in g.world.of_kind("crystal") {
+                let q = g.world.get(c).pos
+                if q.x > here.lo.x && q.x < here.hi.x && q.z > here.lo.z && q.z < here.hi.z && (q.y - p.y).abs() < 1.5 {
+                    goal = q
+                    busy = true
+                }
+            }
+        }
+        // The spring is what reaches the tower.
+        if route[at] == "launch" && standing && !busy { goal = space(g, "spring").lo.add(space(g, "spring").hi).scale(0.5) }
+        let (dx, dz) = (goal.x - p.x, goal.z - p.z)
+        let far = std.f32.sqrt(dx * dx + dz * dz)
+        if far > 0.05 { g.turn = std.f32.atan2(0.0 - dx, 0.0 - dz) }
+        if far > 0.2 { i.key_down(.Char('w')) } else { i.key_up(.Char('w')) }
+        let edge = p.x < here.lo.x + 0.1 || p.x > here.hi.x - 0.1 || p.z < here.lo.z + 0.1 || p.z > here.hi.z - 0.1
+        i.key_up(.Space)
+        if standing && edge && ready && !busy { i.key_down(.Space) }
+        let falls = a.asked(g.art.fell)
+        let _ = crystal.game.update(mut g, i, mut a)
+        i.end_step()
+        // A fall brings it home, where the route starts again.
+        if a.asked(g.art.fell) > falls { at = 0 }
+    }
+    let missed = ""
+    for c in g.world.of_kind("crystal") {
+        let q = g.world.get(c).pos
+        missed.push(" (${q.x}, ${q.y}, ${q.z})")
+    }
+    let me = g.feet()
+    std.test.assert_msg(g.left() == 0, "stopped at ${me.x} ${me.y} ${me.z}, missed$missed; stopped at ${route[at]} with ${g.left()} crystals left, falls ${a.asked(g.art.fell)}")
+    assert a.asked(g.art.bounce) >= 1
+}
+
+test "a saved island comes back with its crystals gone and its lifts where they were" {
+    provide { render.Host } {
+        let _ = render.Host.app(std.bytes.of_str("Engine tests crystal").view_of())
+        let s = crystal.game.Session { game: start(2) catch { render.Failed { .. } => { assert false } }, menu: render.GameMenu.new(true) }
+        let i = engine.Input.new()
+        let a = render.Audio.new()
+        for _ in 0..100 { let _ = crystal.game.step(mut s, i, mut a) }
+        s.game.world.remove(s.game.world.of_kind("crystal")[2])
+        let (left, time) = (s.game.left(), s.game.world.time)
+        i.key_down(.F { n: 5 })
+        let _ = crystal.game.step(mut s, i, mut a)
+        i.key_up(.F { n: 5 })
+        i.end_step()
+        s.game.world.remove(s.game.world.of_kind("crystal")[0])
+        for _ in 0..50 { let _ = crystal.game.step(mut s, i, mut a) }
+        i.key_down(.F { n: 9 })
+        let _ = crystal.game.step(mut s, i, mut a)
+        assert s.game.left() == left && s.game.world.time < time + 0.05 && s.game.total == left + 1
+    }
+}

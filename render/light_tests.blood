@@ -1,0 +1,282 @@
+/// Shadows, ray tracing, materials and model files, checked in the pixels.
+namespace render.tests
+
+/// A floor seen from above with a box floating over its middle. The sun stands to the right.
+priv fn lit(change: |mut render.Scene| -> ()) -> render.Image needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let floor = a.mesh(render.MeshData.floor(20.0, 1.0))
+    let box = a.mesh(render.MeshData.box(1.0, 1.0, 1.0))
+    let white = a.image(plain(0xffffff))
+    render.open("test", 100, 100, true, a)?
+    defer render.Host.close()
+    let s = render.Scene.new()
+    s.eye = math.Vec3.new(0.0, 10.0, 0.01)
+    s.sun = math.Vec3.new(1.0, 1.0, 0.0)
+    s.ambient = 0.2
+    s.draw(floor, white, math.Mat4.IDENTITY, 0xffffff)
+    s.draw(box, white, at(0.0, 2.0, 0.0), 0xffffff)
+    change(mut s)
+    render.show(s)?
+    render.read()?
+}
+
+/// 5.77 metres reach from the middle of the picture to its edge, so x = -2 is at 0.33.
+test "a box casts its shadow away from the sun, the same with a shadow picture and with rays" {
+    let none = provide { render.Host } { lit({ mut _s => {} })? }
+    let picture = provide { render.Host } { lit({ mut s => s.shadows = 30.0 })? }
+    let rays = provide { render.Host } { lit({ mut s => s.rays = true })? }
+    let (open, _, _) = pixel(none, 0.33, 0.5)
+    assert open > 180
+    for i in [picture, rays] {
+        let (dark, _, _) = pixel(i, 0.33, 0.5)
+        let (light, _, _) = pixel(i, 0.75, 0.5)
+        assert dark == 51 && light == open
+    }
+}
+
+/// A mirror with a red box behind the camera.
+priv fn mirrored(rays: bool) -> (u8, u8, u8) needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let box = a.mesh(render.MeshData.box(1.0, 1.0, 1.0))
+    let white = a.image(plain(0xffffff))
+    let mirror = a.image(plain(0xffffff))
+    a.finish(mirror, 1.0, 0.0)
+    render.open("test", 60, 60, true, a)?
+    defer render.Host.close()
+    let s = render.Scene.new()
+    s.eye = math.Vec3.new(0.0, 0.0, 4.0)
+    s.sky = 0x0000ff
+    s.rays = rays
+    s.draw(box, mirror, math.Mat4.from_scale(math.Vec3.new(6.0, 6.0, 0.1)), 0xffffff)
+    s.draw(box, white, at(0.0, 0.0, 8.0), 0xff0000)
+    render.show(s)?
+    pixel(render.read()?, 0.5, 0.5)
+}
+
+test "a mirror shows what is behind the camera, but only with rays" {
+    let with = provide { render.Host } { mirrored(true)? }
+    let without = provide { render.Host } { mirrored(false)? }
+    assert with.0 > 60 && with.2 == 0
+    assert without.2 > without.0
+}
+
+/// The test model from the front: a red box in the middle, and a green strip two metres to its left.
+priv fn puppet(rays: bool, motion: engine.Motion) -> render.Image needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let m = a.model_file("render/test_data/puppet.glb", 0.0)
+    render.open("test", 120, 60, true, a)?
+    defer render.Host.close()
+    let s = render.Scene.new()
+    s.eye = math.Vec3.new(0.0, 1.0, 5.0)
+    s.target = math.Vec3.new(0.0, 1.0, 0.0)
+    s.sun = math.Vec3.new(0.2, 0.3, 1.0)
+    s.sky = 0x000000
+    s.rays = rays
+    s.character(m, math.Mat4.IDENTITY, motion)
+    render.show(s)?
+    render.read()?
+}
+
+priv fn is_red(p: (u8, u8, u8)) -> bool { p.0 > 150 && p.1 < 110 && p.2 < 110 }
+priv fn is_green(p: (u8, u8, u8)) -> bool { p.1 > 150 && p.0 < 110 && p.2 < 110 }
+
+/// At 5 metres the picture is 11.5 metres wide and 5.77 high.
+priv fn there(i: render.Image, x: f32, y: f32) -> (u8, u8, u8) { pixel(i, 0.5 + x / 11.547, 0.5 - (y - 1.0) / 5.774) }
+
+test "a model file keeps its colours and moves by its animations, bent or stiff" {
+    for rays in [false, true] {
+        let still = provide { render.Host } { puppet(rays, engine.Motion.new("Slide"))? }
+        assert is_red(there(still, 0.0, 0.6)) && is_green(there(still, -2.0, 1.7)) && !is_red(there(still, 1.0, 0.6))
+        // Halfway through a slide of 2 metres.
+        let half = provide { render.Host } { puppet(rays, engine.Motion { clip: "Slide", before: "Slide", time: 0.5 })? }
+        assert is_red(there(half, 1.0, 0.6)) && !is_red(there(half, 0.0, 0.6))
+        // Starting over after one second, unless it is held.
+        let again = provide { render.Host } { puppet(rays, engine.Motion { clip: "Slide", before: "Slide", time: 1.01 })? }
+        assert is_red(there(again, 0.0, 0.6))
+        let held = provide { render.Host } { puppet(rays, engine.Motion { clip: "Slide", before: "Slide", time: 1.5, hold: true })? }
+        assert is_red(there(held, 2.0, 0.6))
+        // The upper half of the strip leans over to the right.
+        let bent = provide { render.Host } { puppet(rays, engine.Motion { clip: "Bend", before: "Bend", time: 1.0, hold: true })? }
+        assert !is_green(there(bent, -2.0, 1.7)) && is_green(there(bent, -1.4, 1.0)) && is_green(there(bent, -2.0, 0.4))
+        // Halfway from one animation to another.
+        let mixed = provide { render.Host } { puppet(rays, engine.Motion { clip: "Bend", before: "Slide", before_time: 1.0, before_hold: true, mix: 0.5 })? }
+        assert is_red(there(mixed, 1.0, 0.6))
+    }
+}
+
+test "a wrong animation, a damaged model and a missing one are named" {
+    let wrong = provide { render.Host } { { puppet(false, engine.Motion.new("Fly"))?; "" } catch { render.Failed { why } => move why } }
+    assert wrong.contains("Fly") && wrong.contains("Slide, Bend")
+    for (path, says) in [("render/test_data/broken.glb", "broken.glb"), ("render/test_data/none.glb", "none.glb")] {
+        let a = render.Assets.new()
+        let _ = a.model_file(path, 0.0)
+        let why = provide { render.Host } { { render.open("test", 50, 50, true, a)?; "" } catch { render.Failed { why } => move why } }
+        assert why.contains(says)
+    }
+}
+
+/// At 2 metres the picture is 2.31 metres wide and high, around a height of half a metre.
+priv fn near(i: render.Image, x: f32, y: f32) -> (u8, u8, u8) { pixel(i, 0.5 + x / 2.309, 0.5 - (y - 0.5) / 2.309) }
+
+test "a model can be scaled to a height, and then stands on the ground" {
+    let a = render.Assets.new()
+    let m = a.model_file("render/test_data/puppet.glb", 1.0)
+    let i = provide { render.Host } {
+        render.open("test", 100, 100, true, a)?
+        defer render.Host.close()
+        let s = render.Scene.new()
+        s.eye = math.Vec3.new(0.0, 0.5, 2.0)
+        s.target = math.Vec3.new(0.0, 0.5, 0.0)
+        s.sun = math.Vec3.new(0.2, 0.3, 1.0)
+        s.sky = 0x000000
+        s.model(m, math.Mat4.IDENTITY)
+        render.show(s)?
+        render.read()?
+    }
+    // It was 2 metres high and 2.75 wide from x = -2.25. Now the box is centred on 0.4375 in the picture's middle row and below.
+    assert is_red(near(i, 0.4375, 0.25)) && !is_red(near(i, 0.4375, 0.6)) && is_green(near(i, -0.5625, 0.9)) && !is_green(near(i, -0.5625, 1.05))
+}
+
+test "files a game keeps survive, with a spare, and odd names are refused" {
+    provide { render.Host } {
+        assert render.Host.app(std.bytes.of_str("Engine tests").view_of()) != 0
+        render.store("note.txt", "one")?
+        render.store("note.txt", "two")?
+        assert render.fetch("note.txt", false) == .Some("two") && render.fetch("note.txt", true) == .Some("one")
+        assert render.fetch("nothing.txt", false) == .None
+        for name in ["../out.txt", "a/b", "", "c:x"] {
+            let why = { render.store(name, "x")?; "" } catch { render.Failed { why } => move why }
+            assert why.len() > 0
+        }
+        render.store("settings.json", "{\"volume\": 7.5, \"rays\": 9, \"view_deg\": 1}")?
+        let s = render.Settings.load()
+        assert s.volume == 1.0 && s.rays == 3 && s.view_deg == 40.0 && s.vsync
+        render.store("settings.json", "not json")?
+        assert render.Settings.load().rays == 3
+        assert render.now().len() > 8
+    }
+}
+
+test "3D drawn smaller still fills the window" {
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.scale = 0.5
+        s.sky = 0x204060
+        s.draw(b, w, math.Mat4.IDENTITY, 0xff0000)
+    })? }
+    assert i.w == 200 && pixel(i, 0.5, 0.5) == (255u8, 0u8, 0u8) && pixel(i, 0.99, 0.99) == (0x20u8, 0x40u8, 0x60u8)
+}
+
+/// Two bending characters and a turned box over a mirror. Several frames, because what bends is built anew
+/// in each. Also tells whether the card has the hardware; without it, the shaders draw both.
+priv fn hall(hardware: bool) -> (render.Image, bool) needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let m = a.model_file("render/test_data/puppet.glb", 0.0)
+    let box = a.mesh(render.MeshData.box(1.0, 1.0, 1.0))
+    let white = a.image(plain(0xffffff))
+    let mirror = a.image(plain(0xffffff))
+    a.finish(mirror, 1.0, 0.0)
+    render.open("test", 200, 140, true, a)?
+    defer render.Host.close()
+    for n: u64 in 1..5 {
+        let s = render.Scene.new()
+        s.eye = math.Vec3.new(1.0, 3.0, 7.0)
+        s.target = math.Vec3.new(0.0, 0.5, 0.0)
+        s.sun = math.Vec3.new(0.6, 0.8, 0.3)
+        s.sky = 0x406080
+        s.rays = true
+        s.hardware = hardware
+        s.draw(box, mirror, math.Mat4.from_translation(math.Vec3.new(0.0, -0.05, 0.0)).mul(math.Mat4.from_scale(math.Vec3.new(12.0, 0.1, 12.0))), 0xffffff)
+        let turned = math.Mat4.from_translation(math.Vec3.new(1.5, 0.6, 1.0)).mul(math.Mat4.from_axis_angle(math.Vec3.new(0.0, 1.0, 0.0), 0.7))
+        s.draw(box, white, turned.mul(math.Mat4.from_scale(math.Vec3.new(0.5, 1.2, 1.0))), 0xffcc00)
+        let time = n.to_f32() * 0.25
+        s.character(m, math.Mat4.IDENTITY, engine.Motion { clip: "Slide", before: "Slide", time })
+        s.character(m, math.Mat4.from_translation(math.Vec3.new(-0.5, 0.0, -2.0)), engine.Motion { clip: "Bend", before: "Bend", time, hold: true })
+        render.show(s)?
+    }
+    (render.read()?, render.ray_hardware())
+}
+
+/// A white floor beside a tall red wall in the sun, some frames long. Returns the floor near the wall.
+priv fn beside_wall(rays: u64) -> ((u8, u8, u8), bool) needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let box = a.mesh(render.MeshData.box(1.0, 1.0, 1.0))
+    let white = a.image(plain(0xffffff))
+    a.finish(white, 0.0, 1.0)
+    render.open("test", 160, 120, true, a)?
+    defer render.Host.close()
+    for _ in 0..12 {
+        let s = render.Scene.new()
+        s.eye = math.Vec3.new(6.0, 3.0, 0.0)
+        s.target = math.Vec3.new(0.0, 0.5, 0.0)
+        s.sun = math.Vec3.new(0.9, 0.5, 0.0)
+        s.real = true
+        s.rays = true
+        s.hardware = true
+        s.bounce_count = rays
+        s.draw(box, white, math.Mat4.from_translation(math.Vec3.new(0.0, -0.5, 0.0)).mul(math.Mat4.from_scale(math.Vec3.new(20.0, 1.0, 20.0))), 0xffffff)
+        s.draw(box, white, math.Mat4.from_translation(math.Vec3.new(-1.5, 2.0, 0.0)).mul(math.Mat4.from_scale(math.Vec3.new(1.0, 4.0, 8.0))), 0xff1010)
+        render.show(s)?
+    }
+    let i = render.read()?
+    let able = render.ray_hardware()
+    (pixel(i, 0.5, 0.55), able)
+}
+
+test "a red wall in the sun tints the floor beside it, with bouncing light" {
+    let (plain_floor, able) = provide { render.Host } { beside_wall(0)? }
+    let (floor, _) = provide { render.Host } { beside_wall(8)? }
+    if able { assert floor.0.to_i64() - floor.2.to_i64() > plain_floor.0.to_i64() - plain_floor.2.to_i64() + 4 }
+    else { assert floor == plain_floor }
+}
+
+test "the card's ray tracing hardware shows the same picture as the shaders do" {
+    let (soft, _) = provide { render.Host } { hall(false)? }
+    let (hard, _) = provide { render.Host } { hall(true)? }
+    let far_off: u64 = 0
+    for n in 0..soft.pixels.len() {
+        let (p, q) = (soft.pixels[n].to_i64(), hard.pixels[n].to_i64())
+        if p - q > 6 || q - p > 6 { far_off += 1 }
+    }
+    // The edges of triangles may fall to one side or the other.
+    assert far_off < soft.pixels.len() / 200
+}
+
+/// One step of the menu with a key going down, or none.
+priv fn tap(mut m: render.GameMenu, k: engine.Key) needs { render.Host } {
+    let i = engine.Input.new()
+    i.key_down(k)
+    let _ = m.update(i)
+    let _ = m.update(engine.Input.new())
+}
+
+test "a player changes a key in the menu, and it is still so next time" {
+    provide { render.Host } {
+        assert render.Host.app(std.bytes.of_str("Engine tests keys").view_of()) == 1
+        render.store("settings.json", "{}") catch { render.Failed { .. } => { assert false } }
+        let m = render.GameMenu.new(false)
+        m.let_change([engine.Control.new("Jump", .Space, .PadA), engine.Control.new("Dash", .Char('c'), .Nothing)])
+        tap(mut m, .Escape)
+        tap(mut m, .Down)
+        tap(mut m, .Enter)
+        // From the top, up goes round to the last row, which is Back, and then to the controls.
+        tap(mut m, .Up)
+        tap(mut m, .Up)
+        tap(mut m, .Enter)
+        tap(mut m, .Enter)
+        // Escape only stops waiting, and F5 keeps its use.
+        tap(mut m, .Escape)
+        assert m.open && m.controls.name_of("Jump", false) == "Space"
+        tap(mut m, .Enter)
+        tap(mut m, .F { n: 5 })
+        tap(mut m, .Char('c'))
+        assert m.controls.name_of("Jump", false) == "C" && m.controls.name_of("Dash", false) == "Space"
+        // The gamepad's side is to the right.
+        tap(mut m, .Right)
+        tap(mut m, .Enter)
+        tap(mut m, .PadY)
+        assert m.controls.name_of("Jump", true) == "Y"
+        let next = render.GameMenu.new(false)
+        next.let_change([engine.Control.new("Jump", .Space, .PadA), engine.Control.new("Dash", .Char('c'), .Nothing)])
+        assert next.controls.name_of("Jump", false) == "C" && next.controls.name_of("Jump", true) == "Y"
+    }
+}

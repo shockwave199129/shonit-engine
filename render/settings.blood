@@ -1,0 +1,115 @@
+/// What a player can change, and files a game keeps on the player's computer.
+namespace render
+
+/// Keeps a text in the game's own folder, such as `AppData\Roaming\Blood Games\<title>` on Windows. The
+/// name is a plain file name. The file before it stays beside it as a spare.
+pub fn store(name: str, text: str) needs { Host } fails { Failed } {
+    if Host.store(std.bytes.of_str(name).view_of(), std.bytes.of_str(text).view_of()) == 0 { fail fail_now() }
+}
+
+/// Reads such a text back, or `.None` when there is none. With `spare` it is the one before.
+pub fn fetch(name: str, spare: bool) -> Option<str> needs { Host } {
+    let file = std.bytes.of_str(name)
+    let bytes: Vec<u8> = []
+    for _ in 0..3 {
+        let n = Host.fetch(file.view_of(), if spare { 1 } else { 0 }, mut bytes.view_of_mut())
+        if n < 0 || n.to_u64() > 256_000_000 { return .None }
+        if n.to_u64() <= bytes.len() { return .Some(std.text.from_utf8_lossy(bytes.view_of()[0..n.to_u64()])) }
+        bytes = Vec.filled<u8>(n.to_u64(), 0u8)
+    }
+    .None
+}
+
+/// The date and time on the player's clock, such as "30 Dec, 19:47".
+pub fn now() -> str needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(40, 0u8)
+    let n = Host.now(mut buf.view_of_mut()).to_u64()
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
+/// Hand it to the sounds with `a.use(settings)` and to each frame with `s.use(settings)`.
+@derive(std.Json, Eq)
+pub struct Settings {
+    pub fullscreen: bool = false
+    pub vsync: bool = true
+    /// From 0 to 1.
+    pub volume: f32 = 1.0
+    pub music: f32 = 0.7
+    pub sounds: f32 = 1.0
+    pub rumble: bool = true
+    pub shadows: bool = true
+    /// 0 off, 1 on, 2 with twice as many rays, 3 the same through the card's ray tracing hardware. A card
+    /// without any treats 3 as 2.
+    pub rays: u64 = 1
+    /// With rays by the hardware, whether light bounces between surfaces.
+    pub bounce: bool = true
+    /// The size 3D is drawn at, from 0.5 to 1.
+    pub sharpness: f32 = 1.0
+    /// Draws 3D smaller for a while whenever the game would drop below 60 frames a second.
+    pub smooth: bool = true
+    /// How much the camera sees from top to bottom, in degrees.
+    pub view_deg: f32 = 60.0
+    /// How fast the mouse and stick look round.
+    pub look_speed: f32 = 1.0
+    pub flip_look: bool = false
+    pub show_fps: bool = true
+    /// The keys the player changed, from `engine.Controls.changes`.
+    pub controls: Vec<str> = []
+}
+
+pub fn Settings.new() -> Settings { Settings {} }
+
+priv const FILE: str = "settings.json"
+
+/// The settings from last time, or the usual ones. A damaged file is not worth stopping a game for.
+pub fn Settings.load() -> Settings needs { Host } {
+    for spare in [false, true] {
+        if fetch(FILE, spare) is .Some(text) {
+            let read: Option<Settings> = { .Some(std.json.decode<Settings>(text)?) } catch { std.json.Bad { .. } => .None }
+            if read is .Some(s) { return s.within() }
+        }
+    }
+    Settings {}
+}
+
+/// Keeps them for next time. Returns why not, or nothing.
+pub fn Settings.save(s: Settings) -> str needs { Host } {
+    { store(FILE, std.json.encode(s))?; "" } catch { Failed { why } => move why }
+}
+
+/// The same with every number inside its limits, whatever a file said.
+pub fn Settings.within(s: Settings) -> Settings {
+    let o = s.clone()
+    o.volume = limit(s.volume, 0.0, 1.0, 1.0)
+    o.music = limit(s.music, 0.0, 1.0, 0.7)
+    o.sounds = limit(s.sounds, 0.0, 1.0, 1.0)
+    o.rays = std.num.min<u64>(s.rays, 3)
+    o.sharpness = limit(s.sharpness, 0.5, 1.0, 1.0)
+    o.view_deg = limit(s.view_deg, 40.0, 100.0, 60.0)
+    o.look_speed = limit(s.look_speed, 0.2, 3.0, 1.0)
+    move o
+}
+
+priv fn limit(v: f32, lo: f32, hi: f32, usual: f32) -> f32 { if v.is_nan() { usual } else { std.num.clamp<f32>(v, lo, hi) } }
+
+/// Follows the player's settings. Call it once a frame, after setting `real` and before anything special.
+pub fn Scene.use(mut s: Scene, o: Settings) {
+    s.fullscreen = o.fullscreen
+    s.vsync = o.vsync
+    s.view_deg = o.view_deg
+    s.scale = o.sharpness
+    s.smooth = o.smooth
+    s.shadows = if o.shadows { 45.0 } else { 0.0 }
+    s.rays = o.rays > 0
+    s.hardware = o.rays == 3
+    s.bounce_count = if o.rays == 3 && o.bounce { 4 } else { 0 }
+    s.ray_count = if o.rays > 1 { 12 } else { 4 }
+    s.mirror_count = if o.rays > 1 { 8 } else { 4 }
+}
+
+pub fn Audio.use(mut a: Audio, o: Settings) {
+    a.volume = o.volume
+    a.sounds = o.sounds
+    a.music = o.music
+    a.rumbles = o.rumble
+}

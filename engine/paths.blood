@@ -1,0 +1,112 @@
+/// Finding the way round walls. One map of ways leads everyone to the same goal, so a hundred enemies cost
+/// hardly more than one.
+namespace engine
+
+pub struct Paths {
+    /// Metres across each square of the grid.
+    priv cell: f32
+    priv x: f32
+    priv z: f32
+    priv cols: i64
+    priv rows: i64
+    priv shut: Vec<bool>
+    /// Squares to go to the goal, ten for each straight step, or a very large number.
+    priv far: Vec<u32>
+}
+
+priv const NEVER: u32 = 1_000_000_000
+
+/// Makes the grid from everything solid that stands still and is too high to step on, up to `reach`
+/// metres from the middle. `wide` is how wide the walkers are.
+pub fn Paths.new(w: World, reach: f32, cell: f32, wide: f32) -> Paths {
+    let n = (reach * 2.0 / cell).to_i64()
+    let p = Paths { cell, x: 0.0 - reach, z: 0.0 - reach, cols: n, rows: n, shut: Vec.filled<bool>((n * n).to_u64(), false), far: Vec.filled<u32>((n * n).to_u64(), NEVER) }
+    for id in w.all() {
+        let e = w.get(id)
+        let .Some(c) = e.body else { continue }
+        if !(c.how == .Solid) || e.trip is .Some(_) { continue }
+        let .Some(b) = e.space() else { continue }
+        if b.hi.y < 0.4 || b.lo.y > 1.6 { continue }
+        let (c0, r0) = p.square(b.lo.x - wide * 0.5, b.lo.z - wide * 0.5)
+        let (c1, r1) = p.square(b.hi.x + wide * 0.5, b.hi.z + wide * 0.5)
+        for r in r0..r1 + 1 {
+            for c in c0..c1 + 1 { if p.inside(c, r) { p.shut[(r * p.cols + c).to_u64()] = true } }
+        }
+    }
+    move p
+}
+
+priv fn Paths.square(p: Paths, x: f32, z: f32) -> (i64, i64) { (std.f32.floor((x - p.x) / p.cell).to_i64(), std.f32.floor((z - p.z) / p.cell).to_i64()) }
+
+priv fn Paths.inside(p: Paths, c: i64, r: i64) -> bool { c >= 0 && r >= 0 && c < p.cols && r < p.rows }
+
+priv fn Paths.open(p: Paths, c: i64, r: i64) -> bool { p.inside(c, r) && !p.shut[(r * p.cols + c).to_u64()] }
+
+/// Whether a walker can stand here.
+pub fn Paths.free(p: Paths, at: math.Vec3) -> bool {
+    let (c, r) = p.square(at.x, at.z)
+    p.open(c, r)
+}
+
+priv const AROUND: [(i64, i64, u32); 8] = [(1, 0, 10), (-1, 0, 10), (0, 1, 10), (0, -1, 10), (1, 1, 14), (1, -1, 14), (-1, 1, 14), (-1, -1, 14)]
+
+/// Works out the ways to a goal. Call it a few times a second, not every step.
+pub fn Paths.lead_to(mut p: Paths, goal: math.Vec3) {
+    for n in 0..p.far.len() { p.far[n] = NEVER }
+    let (gc, gr) = p.square(goal.x, goal.z)
+    // Squares waiting to be looked at, sorted into rounds by how far they are.
+    let rounds: Vec<Vec<(i64, i64)>> = [[], [], [], [], [], [], [], [], [], [], [], [], [], [], []]
+    // Right beside a wall the goal's own square may be shut, so its neighbours count too.
+    for r in gr - 1..gr + 2 {
+        for c in gc - 1..gc + 2 {
+            if p.open(c, r) && (p.open(gc, gr) == false || (c == gc && r == gr)) {
+                p.far[(r * p.cols + c).to_u64()] = 0
+                rounds[0].push((c, r))
+            }
+        }
+    }
+    let now: u32 = 0
+    let idle: u64 = 0
+    while idle < 15 {
+        let slot = (now % 15).to_u64()
+        let here = rounds[slot].clone()
+        rounds[slot].clear()
+        if here.len() == 0 { idle += 1 } else { idle = 0 }
+        for (c, r) in here {
+            if p.far[(r * p.cols + c).to_u64()] != now { continue }
+            for (dc, dr, cost) in AROUND {
+                let (nc, nr) = (c + dc, r + dr)
+                if !p.open(nc, nr) { continue }
+                // No cutting corners.
+                if cost == 14 && !(p.open(c + dc, r) && p.open(c, r + dr)) { continue }
+                let n = (nr * p.cols + nc).to_u64()
+                if now + cost < p.far[n] {
+                    p.far[n] = now + cost
+                    rounds[((now + cost) % 15).to_u64()].push((nc, nr))
+                }
+            }
+        }
+        now += 1
+    }
+}
+
+/// The direction to walk from here, one metre long, or `.None` when there is no way or it is the goal.
+pub fn Paths.way(p: Paths, from: math.Vec3) -> Option<math.Vec3> {
+    let (c, r) = p.square(from.x, from.z)
+    let best = if p.open(c, r) { p.far[(r * p.cols + c).to_u64()] } else { NEVER }
+    if best == 0 { return .None }
+    let to: Option<(i64, i64)> = .None
+    for (dc, dr, cost) in AROUND {
+        let (nc, nr) = (c + dc, r + dr)
+        if !p.open(nc, nr) { continue }
+        if cost == 14 && p.open(c, r) && !(p.open(c + dc, r) && p.open(c, r + dr)) { continue }
+        let f = p.far[(nr * p.cols + nc).to_u64()]
+        if f < best {
+            best = f
+            to = .Some((nc, nr))
+        }
+    }
+    let .Some((nc, nr)) = to else { return .None }
+    let there = math.Vec3.new(p.x + (nc.to_f32() + 0.5) * p.cell, 0.0, p.z + (nr.to_f32() + 0.5) * p.cell)
+    .Some(math.Vec3.new(there.x - from.x, 0.0, there.z - from.z).normalize_or_zero())
+}

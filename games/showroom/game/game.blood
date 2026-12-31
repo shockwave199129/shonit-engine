@@ -1,0 +1,369 @@
+/// A place to look at models and to play with physics: a robot walks through a hall of concrete, with
+/// crates to push, a ramp, stairs, a lift, and balls to throw.
+/// W, A, S and D move, Shift walks slowly, the mouse looks round, the wheel moves the camera,
+/// Space jumps, F throws a ball, Q kicks, X makes a blast, 1 to 7 play animations, T held moves the sun.
+/// Escape opens the menu, F5 saves and F9 loads. Gamepad: sticks move and look, A jumps, X kicks, RT
+/// throws, LT makes a blast, Y dances, B waves, RB moves the sun, Start opens the menu.
+namespace showroom.game
+
+pub const FILES: [str; 2] = ["games/showroom/things.json", "games/showroom/levels/hall.json"]
+
+const WALK: f32 = 1.5
+const RUN: f32 = 4.6
+const JUMP: f32 = 7.2
+
+pub struct Art { hall: render.ModelId, pub statue: render.ModelId, pub robot: render.ModelId, pub names: render.Library, step: render.SoundId, jump: render.SoundId, land: render.SoundId, knock: render.SoundId, kick: render.SoundId, throw: render.SoundId, boom: render.SoundId }
+
+pub fn load(mut a: render.Assets) -> Art {
+    let names = render.Library.new()
+    let box = render.MeshData.box(1.0, 1.0, 1.0)
+    box.shift(0.0, 0.5, 0.0)
+    names.mesh("box", a.mesh(move box))
+    let ball = render.MeshData.ball(0.5, 32)
+    ball.shift(0.0, 0.5, 0.0)
+    names.mesh("ball", a.mesh(move ball))
+    let tube = render.MeshData.tube(0.5, 0.5, 1.0, 28)
+    names.mesh("tube", a.mesh(move tube))
+    let wood = a.image(render.Image.paint(128, 128, { x, y => planks(x, y) }))
+    a.finish(wood, 0.0, 0.75)
+    names.texture("wood", wood)
+    for (name, metal, rough) in [("mirror", 1.0f32, 0.0f32), ("polished", 1.0, 0.2), ("glossy", 0.0, 0.1), ("painted", 0.0, 0.35), ("dull", 0.0, 0.9)] {
+        let t = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+        a.finish(t, metal, rough)
+        names.texture(name, t)
+    }
+    Art {
+        names: move names
+        hall: a.model_file("games/showroom/models/hall.glb", 0.0)
+        statue: a.model_file("games/showroom/models/statue.glb", 1.1)
+        robot: a.model_file("games/showroom/models/robot.glb", 1.7)
+        step: a.sound(render.SoundData.make(0.09, { t => (render.noise(1400.0, t) * 0.5 + render.tone(90.0, t)) * render.fade(0.015, t) * 0.3 }))
+        jump: a.sound(render.SoundData.make(0.2, { t => render.noise(900.0 + t * 4000.0, t) * render.fade(0.05, t) * 0.25 }))
+        knock: a.sound(render.SoundData.make(0.12, { t => (render.tone(210.0, t) * 0.6 + render.tone(333.0, t) * 0.3 + render.noise(1800.0, t) * 0.4) * render.fade(0.02, t) * 0.7 }))
+        kick: a.sound(render.SoundData.make(0.18, { t => (render.tone(120.0 - t * 250.0, t) + render.noise(1200.0, t) * 0.4) * render.fade(0.04, t) * 0.7 }))
+        throw: a.sound(render.SoundData.make(0.16, { t => render.noise(2500.0 - t * 8000.0, t) * render.fade(0.05, t) * 0.4 }))
+        boom: a.sound(render.SoundData.make(1.2, { t => (render.noise(500.0, t) + render.tone(55.0 - t * 15.0, t)) * render.fade(0.2, t) * 0.9 }))
+        land: a.sound(render.SoundData.make(0.16, { t => (render.tone(80.0, t) + render.noise(900.0, t) * 0.5) * render.fade(0.03, t) * 0.6 }))
+    }
+}
+
+/// Boards with a frame round them, as on a crate.
+priv fn planks(x: u64, y: u64) -> u32 {
+    let rim = x < 14 || x >= 114 || y < 14 || y >= 114
+    let along = if rim && (y < 14 || y >= 114) { x } else { y }
+    let across = if rim { x + y } else { x }
+    let gap = if rim { x == 14 || y == 14 || x == 113 || y == 113 } else { x % 20 == 14 }
+    let grain = (along * 7 + across * 31 + (along / 5) * (across % 7) * 13) % 17
+    let light = if gap { 60 } else { (if rim { 150 } else { 176 }) + grain }
+    let v = light.to_u32()
+    v << 16u32 | (v * 74 / 100) << 8u32 | v * 45 / 100
+}
+
+/// Key, animation, how long it lasts.
+const ACTS: [(u32, str, f32); 7] = [
+    ('1', "Hello", 1.875), ('2', "Dance", 1.0), ('3', "Punch", 0.71), ('4', "SwordSlash", 0.75), ('5', "Yes", 1.75), ('6', "No", 1.75), ('7', "Death", 1.79),
+]
+
+pub struct Game {
+    pub art: Art
+    texts: Vec<str>
+    problem: str = ""
+    world: engine.World = engine.World.new()
+    me: Option<engine.EntityId> = Option.None
+    pub motion: engine.Motion = engine.Motion { clip: "Idle", before: "Idle" }
+    /// Where the camera looks, in radians, and how far behind it is.
+    yaw: f32 = 0.45
+    pitch: f32 = 0.2
+    back: f32 = 4.2
+    /// The way the robot faces.
+    turn: f32 = 0.0
+    /// The sun's place on its way round, in radians.
+    pub day: f32 = 0.9
+    pub menu: render.GameMenu
+    /// How far the camera can go back before a wall, from 0 to 1.
+    free: f32 = 1.0
+    /// Steps until the next throw.
+    wait: u64 = 0
+    /// The balls thrown so far, oldest first. The oldest goes when there are too many.
+    thrown: Vec<engine.EntityId> = []
+    pad: bool = false
+    dancing: bool = false
+    walked: f32 = 0.0
+}
+
+/// What a saved game holds.
+@derive(std.Json)
+pub struct Save { pub world: engine.SavedWorld, pub turn: f32, pub yaw: f32, pub pitch: f32, pub back: f32, pub day: f32 }
+
+pub fn Game.new(move art: Art, move texts: Vec<str>, move menu: render.GameMenu) -> Game {
+    let g = Game { art: move art, texts: move texts, menu: move menu }
+    g.build() catch { engine.BadLevel { why } => { g.problem = move why } }
+    move g
+}
+
+fn Game.build(mut g: Game) fails { engine.BadLevel } {
+    let w = g.art.names.build(g.texts[1], g.texts[0])?
+    let starts = w.of_kind("start")
+    if starts.len() != 1 { fail engine.BadLevel { why: "There must be exactly one \"start\"." } }
+    g.me = .Some(starts[0])
+    g.turn = w.get(starts[0]).turn
+    w.gravity = 18.0
+    g.world = move w
+}
+
+pub fn Game.feet(g: Game) -> math.Vec3 {
+    let .Some(me) = g.me else { return math.Vec3.ZERO }
+    g.world.get(me).pos
+}
+
+/// Starts a level that is not from the file.
+pub fn Game.try_level(mut g: Game, text: str) {
+    g.texts[1] = text.clone()
+    g.restart()
+}
+
+/// Shows a world as it is. For tools that make levels.
+pub fn Game.look_at(mut g: Game, world: engine.World) {
+    g.world = world.clone()
+    let starts = g.world.of_kind("start")
+    g.me = if starts.len() > 0 { .Some(starts[0]) } else { .None }
+    if starts.len() > 0 { g.turn = g.world.get(starts[0]).turn }
+}
+
+/// The same level from the start, with the same menu and settings.
+fn Game.restart(mut g: Game) { g = Game.new(g.art.clone(), g.texts.clone(), g.menu.clone()) }
+
+fn Game.save(mut g: Game, slot: u64) needs { render.Host } {
+    let text = std.json.encode(Save { world: g.world.save(), turn: g.turn, yaw: g.yaw, pitch: g.pitch, back: g.back, day: g.day })
+    g.menu.save(slot, "Showroom", text)
+}
+
+fn Game.load(mut g: Game, slot: u64) needs { render.Host } {
+    for spare in [false, true] {
+        let .Some(text) = g.menu.load(slot, spare) else { continue }
+        let read: Option<Save> = { .Some(std.json.decode<Save>(text)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(s) = read else { continue }
+        g.restart()
+        g.world.restore(s.world)
+        g.turn = s.turn
+        g.yaw = s.yaw
+        g.pitch = s.pitch
+        g.back = s.back
+        g.day = s.day
+        g.thrown = g.world.of_kind("thrown ball")
+        g.menu.say("Loaded")
+        return
+    }
+    g.menu.say("There is no saved game here")
+}
+
+/// What the player can change keys for.
+pub fn controls() -> Vec<engine.Control> {
+    [
+        engine.Control.new("Forwards", .Char('w'), .PadUp), engine.Control.new("Left", .Char('a'), .PadLeft)
+        engine.Control.new("Backwards", .Char('s'), .PadDown), engine.Control.new("Right", .Char('d'), .PadRight)
+        engine.Control.new("Walk slowly", .Shift, .Nothing), engine.Control.new("Jump", .Space, .PadA), engine.Control.new("Kick", .Char('q'), .PadX)
+        engine.Control.new("Throw a ball", .MouseLeft, .PadRightTrigger), engine.Control.new("Blast", .Char('x'), .PadLeftTrigger)
+        engine.Control.new("Move the sun", .Char('t'), .PadRightBumper)
+    ]
+}
+
+priv fn pressed_any(i: engine.Input, a: engine.Key, b: engine.Key) -> bool { i.pressed(a) || i.pressed(b) }
+
+pub fn update(mut g: Game, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host, physics.Solver } {
+    match g.menu.update(i) {
+        .Nothing => {}
+        .Save { slot } => g.save(slot)
+        .Load { slot } => g.load(slot)
+        .Restart => g.restart()
+        .Quit => return .Quit
+    }
+    a.use(g.menu.settings)
+    for n in 0..g.texts.len() {
+        if i.new_text(n) is .Some(text) {
+            g.texts[n] = move text
+            let (at, ok) = (g.feet(), g.problem.len() == 0)
+            g.restart()
+            if ok && g.me is .Some(me) { g.world.edit(me, { mut e => e.pos = at }) }
+        }
+    }
+    if g.menu.open { return .Continue }
+    let i = g.menu.controls.translate(i)
+    let .Some(me) = g.me else { return .Continue }
+    g.pad = i.pad
+    if i.down(.Char('t')) || i.down(.PadRightBumper) { g.day += 0.008 }
+
+    let fast = g.menu.settings.look_speed
+    let up = if g.menu.settings.flip_look { 0.0 - fast } else { fast }
+    g.yaw -= i.look_x * 0.045 * fast
+    g.pitch += i.look_y * 0.03 * up
+    g.yaw -= i.mouse_dx * 0.0028 * fast
+    g.pitch += i.mouse_dy * 0.0025 * up
+    g.pitch = std.num.clamp<f32>(g.pitch, -0.35, 1.2)
+    g.back = std.num.clamp<f32>(g.back - i.wheel * 0.3, 1.8, 9.0)
+
+    // Forwards is away from the camera.
+    let (x, y) = i.walk()
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let push = std.num.min<f32>(std.f32.sqrt(x * x + y * y), 1.0)
+    let speed = if push < 0.1 { 0.0 } else if push < 0.6 || i.down(.Shift) { WALK } else { RUN }
+    let (vx, vz) = (c * x + s * y, c * y - s * x)
+    if speed > 0.0 {
+        // Turns the short way towards where it goes.
+        let off = std.f32.atan2(vx, vz) - g.turn
+        let (os, oc) = std.f32.sin_cos(off)
+        g.turn += std.f32.atan2(os, oc) * 0.18
+    }
+    let grounded = g.world.get(me).grounded
+    let jump = grounded && pressed_any(i, .Space, .PadA)
+    let k = if speed > 0.0 { speed / push } else { 0.0 }
+    let turn = g.turn
+    g.world.edit(me, { mut e =>
+        e.vel = math.Vec3.new(vx * k, if jump { JUMP } else { e.vel.y }, vz * k)
+        e.turn = turn
+    })
+    physics.step(mut g.world)
+    let landed = g.world.get(me).landed
+
+    if jump {
+        g.motion.play_once("Jump", 1.08)
+        a.play(g.art.jump)
+    } else if grounded && speed > 0.0 {
+        g.motion.stop()
+        g.dancing = false
+    }
+    if landed > 1.0 {
+        g.motion.stop()
+        a.play(g.art.land)
+        a.rumble(0.3, 0.1)
+    }
+    for (key, name, seconds) in ACTS {
+        if i.pressed(.Char(key)) { if name == "Dance" { g.dancing = !g.dancing } else { g.motion.play_once(name, seconds) } }
+    }
+    if i.pressed(.PadY) { g.dancing = !g.dancing }
+    let (fs, fc) = std.f32.sin_cos(g.turn)
+    let ahead = math.Vec3.new(fs, 0.0, fc)
+    if pressed_any(i, .Char('q'), .PadX) {
+        g.motion.play_once("Kick", 0.75)
+        // Whatever loose thing is within reach gets a shove, light things a bigger one.
+        let foot = g.feet().add(math.Vec3.new(0.0, 0.5, 0.0))
+        if physics.look(g.world, foot, foot.add(ahead.scale(1.4)), g.me) is .Some(s) {
+            if s.id is .Some(id) {
+                if g.world.get(id).body is .Some(b) {
+                    if b.how == .Loose {
+                        let push = std.num.min<f32>(160.0 / std.num.max<f32>(b.weight, 1.0), 9.0)
+                        g.world.edit(id, { mut e => e.vel = e.vel.add(ahead.scale(push)).add(math.Vec3.new(0.0, push * 0.45, 0.0)) })
+                        a.play(g.art.kick)
+                        a.rumble(0.6, 0.12)
+                    }
+                }
+            }
+        }
+    }
+    if g.wait > 0 { g.wait -= 1 }
+    if (i.down(.Char('f')) || i.mouse_down || i.right_trigger > 0.5) && g.wait == 0 {
+        g.wait = 12
+        let (ps, pc) = std.f32.sin_cos(g.pitch)
+        // Where the camera looks, a little upwards.
+        let way = math.Vec3.new(0.0 - s * pc, 0.28 - ps, 0.0 - c * pc)
+        if g.world.make("thrown ball", g.feet().add(math.Vec3.new(0.0, 1.25, 0.0)).add(math.Vec3.new(way.x, 0.0, way.z).scale(0.7))) is .Some(id) {
+            g.world.edit(id, { mut e => e.vel = way.scale(15.0) })
+            g.thrown.push(id)
+            g.turn = std.f32.atan2(way.x, way.z)
+            a.play(g.art.throw)
+        }
+        if g.thrown.len() > 60 {
+            g.world.remove(g.thrown[0])
+            g.thrown = g.thrown[1..g.thrown.len()].to_vec()
+        }
+    }
+    if i.pressed(.Char('x')) || (i.left_trigger > 0.5 && g.wait == 0) {
+        g.wait = 30
+        g.world.blast(g.feet().add(ahead), 7.0, 11.0)
+        a.play(g.art.boom)
+        a.rumble(1.0, 0.4)
+    }
+    // Louder when harder, and a different note each time. Many at once would only be noise.
+    let heard: u64 = 0
+    for h in g.world.hits {
+        if h.speed < 1.0 || heard == 4 { continue }
+        heard += 1
+        let far = h.at.sub(g.feet()).length()
+        a.play_as(g.art.knock, std.num.min<f32>(h.speed / 8.0, 1.0) / (1.0 + far * 0.12), 0.8 + (h.at.x * 7.3 + h.at.z * 3.1).abs() % 0.5, 0.0)
+    }
+    if i.pressed(.PadB) { g.motion.play_once("Hello", 1.875) }
+    g.motion.play(if speed == 0.0 { if g.dancing { "Dance" } else { "Idle" } } else if speed < 2.0 { "Walk" } else { "Run" })
+    g.motion.step(1.0)
+    if grounded && speed > 0.0 {
+        g.walked += speed * engine.STEP
+        if g.walked > (if speed < 2.0 { 0.75 } else { 1.9 }) {
+            g.walked = 0.0
+            a.play_as(g.art.step, 0.6, if speed < 2.0 { 0.9 } else { 1.0 }, 0.0)
+        }
+    }
+    // Over the shoulder, and never through a wall.
+    let head = g.feet().add(math.Vec3.new(0.0, 1.35, 0.0))
+    g.free = physics.clear_way(g.world, head, head.add(g.behind().scale(g.back + 0.3)), g.me)
+    .Continue
+}
+
+/// The way from the head to the camera.
+priv fn Game.behind(g: Game) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let (ps, pc) = std.f32.sin_cos(g.pitch)
+    math.Vec3.new(s * pc, ps, c * pc)
+}
+
+pub fn draw(g: Game, mut f: render.Scene) {
+    if g.me is .None {
+        f.sky = 0x1d3140
+        f.text("This level has a mistake", 40.0, 84.0, 30.0, render.rgb(0xffffff))
+        f.text(g.problem, 40.0, 140.0, 18.0, render.rgb(0xffb4a8))
+        f.text("Fix the file and save it. The level starts by itself.", 40.0, 240.0, 16.0, render.rgb(0xa9d8f0))
+        return
+    }
+    let p = g.feet()
+    g.light(mut f)
+    // The mouse turns the camera until the menu needs a pointer.
+    f.hold_mouse = !g.menu.open
+    f.target = math.Vec3.new(p.x, p.y + 1.35, p.z)
+    f.eye = f.target.add(g.behind().scale(std.num.max<f32>(g.free * (g.back + 0.3) - 0.3, 0.4)))
+    g.draw_level(mut f)
+
+    if !g.menu.open {
+        let keys = "WASD move   mouse look   Space jump   Q kick   F or click throw   X blast   1-7 animations   T sun   F5 save   F9 load   Esc menu"
+        let pad = "Left stick move   Right stick look   A jump   X kick   RT throw   LT blast   Y dance   RB sun   Start menu"
+        f.rect(0.0, f.h - 34.0, f.w, 34.0, render.rgba(0x10202c, 0.55))
+        f.text(if g.pad { pad } else { keys }, 18.0, f.h - 26.0, 13.0, render.rgb(0xe6f1f7))
+    }
+    if g.menu.settings.show_fps { f.text("${f.fps} fps", f.w - 80.0, 14.0, 14.0, render.rgb(0xe6f1f7)) }
+    if g.world.trouble.len() > 0 { f.text_middle("The physics stopped: ${g.world.trouble}", 60.0, 16.0, render.rgb(0xffb4a8)) }
+    g.menu.draw(mut f)
+}
+
+/// Daylight, with the sun where it is on its way.
+pub fn Game.light(g: Game, mut f: render.Scene) {
+    let (ds, dc) = std.f32.sin_cos(g.day)
+    f.real = true
+    f.use(g.menu.settings)
+    f.sky = 0x86b4dd
+    f.sun = math.Vec3.new(dc * 0.8, 0.12 + std.num.max<f32>(ds, 0.0) * 0.9, 0.45)
+}
+
+/// The hall and everything in it.
+pub fn Game.draw_level(g: Game, mut f: render.Scene) {
+    f.model(g.art.hall, math.Mat4.IDENTITY)
+    for id in g.world.of_kind("statue") {
+        let e = g.world.get(id)
+        f.model(g.art.statue, math.Mat4.from_scale_rotation_translation(e.size, e.facing(), e.pos))
+    }
+    f.draw_world(g.world)
+    if g.me is .Some(_) { f.character(g.art.robot, math.Mat4.from_scale_rotation_translation(math.Vec3.ONE, math.Quat.from_rotation_y(g.turn), g.feet()), g.motion) }
+}
+
+/// Loads everything and makes the game.
+pub fn create(mut a: render.Assets) -> Game needs { render.Host } {
+    let menu = render.GameMenu.new(true)
+    menu.let_change(controls())
+    Game.new(load(mut a), a.texts(), move menu)
+}

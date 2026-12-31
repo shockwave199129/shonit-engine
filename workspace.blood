@@ -1,0 +1,3 @@
+Workspace {
+    members: ["engine", "render", "physics", "editor", "ship", "studio", "games/*", "games/archer/game", "games/crystal/game", "games/showroom/game"]
+}

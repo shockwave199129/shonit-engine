@@ -1,0 +1,8 @@
+Package {
+    name: "crystal.game"
+    deps: [
+        Dep { name: "engine" }
+        Dep { name: "math", source: .Blood }
+        Dep { name: "render", allow_ffi: true }
+    ]
+}

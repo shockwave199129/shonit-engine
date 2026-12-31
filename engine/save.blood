@@ -1,0 +1,68 @@
+/// Saved games: where everything in a world is and how it moves.
+namespace engine
+
+/// What changes about an entity while playing. The rest comes from the level.
+@derive(std.Json)
+pub struct SavedThing {
+    pub n: u64
+    pub kind: str
+    pub at: Vec<f32>
+    pub turn: f32
+    pub lean: Vec<f32>
+    pub size: Vec<f32>
+    pub vel: Vec<f32>
+    pub tumble: Vec<f32>
+}
+
+/// A world as it was. Games put it in a struct of their own beside their score and so on, and turn that
+/// into text with `std.json.encode`.
+@derive(std.Json)
+pub struct SavedWorld {
+    pub time: f32
+    /// How many places for entities there were. Numbers from here up are new to it.
+    pub known: u64
+    pub things: Vec<SavedThing>
+}
+
+priv fn list(v: math.Vec3) -> Vec<f32> { [v.x, v.y, v.z] }
+
+priv fn unlist(v: Vec<f32>, otherwise: math.Vec3) -> math.Vec3 { if v.len() == 3 { math.Vec3.new(v[0], v[1], v[2]) } else { otherwise } }
+
+pub fn World.save(w: World) -> SavedWorld {
+    let things: Vec<SavedThing> = []
+    for id in w.all() {
+        let e = w.get(id)
+        things.push(SavedThing {
+            n: id.number().to_u64(), kind: e.kind.clone(), at: list(e.pos), turn: e.turn, lean: [e.lean.x, e.lean.y, e.lean.z, e.lean.w]
+            size: list(e.size), vel: list(e.vel), tumble: list(e.tumble)
+        })
+    }
+    SavedWorld { time: w.time, known: w.places(), things: move things }
+}
+
+/// Puts a freshly loaded level back to how it was. What had been removed is removed, and what had been
+/// added with `World.make` is made again. When the level's file has changed since, whatever still fits
+/// is put back and new things stay where the file has them.
+pub fn World.restore(mut w: World, s: SavedWorld) {
+    let first = w.all()
+    for id in first {
+        let kept = false
+        for t in s.things { if t.n == id.number().to_u64() && t.kind == w.get(id).kind { kept = true } }
+        if !kept && id.number().to_u64() < s.known { w.remove(id) }
+    }
+    for t in s.things {
+        let to: Option<EntityId> = .None
+        for id in first { if id.number().to_u64() == t.n && w.alive(id) { to = .Some(id) } }
+        if to is .None { to = w.make(t.kind, math.Vec3.ZERO) }
+        let .Some(id) = to else { continue }
+        w.edit(id, { mut e =>
+            e.pos = unlist(t.at, e.pos)
+            e.turn = t.turn
+            if t.lean.len() == 4 { e.lean = math.Quat { x: t.lean[0], y: t.lean[1], z: t.lean[2], w: t.lean[3] }.normalize_or_identity() }
+            e.size = unlist(t.size, e.size)
+            e.vel = unlist(t.vel, e.vel)
+            e.tumble = unlist(t.tumble, e.tumble)
+        })
+    }
+    w.time = s.time
+}

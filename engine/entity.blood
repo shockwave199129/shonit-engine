@@ -1,0 +1,486 @@
+/// Entities: everything in a 3D level, made of the same few components.
+namespace engine
+
+/// Names one entity. It never comes to mean another one, even after this one is removed.
+@derive(Copy, Eq)
+pub struct EntityId { priv n: u32, priv made: u32 }
+
+/// One mesh of an entity. `mesh` and `texture` are the numbers the renderer gave them.
+@derive(Copy)
+pub struct Part { pub mesh: u32, pub texture: u32, pub tint: u32, pub at: math.Vec3, pub size: math.Vec3 }
+
+@derive(Copy, Eq)
+pub enum How { Solid, Mover, Touch, Loose }
+
+@derive(Copy, Eq)
+pub enum Shape { Box, Ball, Tube }
+
+/// The box an entity bumps with, before its own size is applied.
+@derive(Copy)
+pub struct Collider {
+    pub how: How
+    pub size: math.Vec3
+    pub at: math.Vec3
+    pub shape: Shape = .Box
+    /// In kilograms, or 0 to go by its size.
+    pub weight: f32 = 0.0
+    pub bounce: f32 = 0.0
+    pub grip: f32 = 0.6
+}
+
+@derive(Copy)
+pub struct Trip { pub from: math.Vec3, pub to: math.Vec3, pub seconds: f32 }
+
+pub struct Entity {
+    pub kind: str
+    pub name: str = ""
+    /// The middle of its underside.
+    pub pos: math.Vec3
+    /// Turn about the up axis, in radians.
+    pub turn: f32 = 0.0
+    /// How it leans or has tumbled, before `turn`.
+    pub lean: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub size: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub parts: Vec<Part> = []
+    pub body: Option<Collider> = Option.None
+    pub trip: Option<Trip> = Option.None
+    pub spin: f32 = 0.0
+    pub bob: f32 = 0.0
+    /// Speed each second, for movers and loose things.
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// How fast a loose thing tumbles: the axis, as long as its radians a second.
+    pub tumble: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// True while a mover stands on something.
+    pub grounded: bool = false
+    /// How fast a mover was falling when it landed in this step, or 0.
+    pub landed: f32 = 0.0
+}
+
+/// The way it faces, leaning included.
+pub fn Entity.facing(e: Entity) -> math.Quat { math.Quat.from_rotation_y(e.turn).mul(e.lean) }
+
+/// The upright box around an entity, if it has a body. The turn only counts for things that lean.
+pub fn Entity.space(e: Entity) -> Option<Box3> {
+    let .Some(c) = e.body else { return .None }
+    let at = c.at.mul(e.size)
+    let s = c.size.mul(e.size)
+    if e.lean == math.Quat.IDENTITY {
+        let p = e.pos.add(at)
+        return .Some(Box3.standing(p.x, p.y, p.z, s.x, s.y, s.z))
+    }
+    let q = e.facing()
+    let mid = e.pos.add(q.mul_vec3(at.add(math.Vec3.new(0.0, s.y * 0.5, 0.0))))
+    let reach = math.Vec3.ZERO
+    for v in [math.Vec3.new(s.x * 0.5, 0.0, 0.0), math.Vec3.new(0.0, s.y * 0.5, 0.0), math.Vec3.new(0.0, 0.0, s.z * 0.5)] {
+        let r = q.mul_vec3(v)
+        reach = reach.add(math.Vec3.new(r.x.abs(), r.y.abs(), r.z.abs()))
+    }
+    .Some(Box3 { lo: mid.sub(reach), hi: mid.add(reach) })
+}
+
+/// Two things that hit each other hard enough to be heard. `.None` is the ground.
+@derive(Copy)
+pub struct Hit { pub a: Option<EntityId>, pub b: Option<EntityId>, pub at: math.Vec3, pub speed: f32 }
+
+priv struct Slot { made: u32, live: bool, e: Entity }
+
+/// Every entity in a level, and the rules they move by.
+pub struct World {
+    priv slots: Vec<Slot> = []
+    priv free: Vec<u64> = []
+    priv touches: Vec<(EntityId, EntityId)> = []
+    /// One of each kind, for `make`.
+    priv kinds: Vec<Entity> = []
+    /// What hit what in this step. Only `physics.step` fills it in.
+    pub hits: Vec<Hit> = []
+    /// Why the physics cannot go on, or nothing.
+    pub trouble: str = ""
+    /// Speed gained each second by falling.
+    pub gravity: f32 = 34.0
+    pub ground: bool = true
+    /// How far movers may go from the middle, or 0 for no limit.
+    pub edge: f32 = 0.0
+    pub time: f32 = 0.0
+}
+
+pub fn World.new() -> World { World {} }
+
+pub fn World.spawn(mut w: World, move e: Entity) -> EntityId {
+    if w.free.len() == 0 {
+        w.slots.push(Slot { made: 0, live: true, e: move e })
+        return EntityId { n: (w.slots.len() - 1).to_u32(), made: 0 }
+    }
+    let n = w.free[w.free.len() - 1]
+    w.free.truncate(w.free.len() - 1)
+    let made = w.slots[n].made + 1
+    w.slots[n] = Slot { made, live: true, e: move e }
+    EntityId { n: n.to_u32(), made }
+}
+
+pub fn World.alive(w: World, id: EntityId) -> bool {
+    let n = id.n.to_u64()
+    n < w.slots.len() && w.slots[n].live && w.slots[n].made == id.made
+}
+
+/// Removes an entity. Removing it twice is harmless.
+pub fn World.remove(mut w: World, id: EntityId) {
+    if !w.alive(id) { return }
+    w.slots[id.n.to_u64()].live = false
+    w.free.push(id.n.to_u64())
+}
+
+/// Looks at an entity, which has to be alive.
+pub fn World.get(w: World, id: EntityId) -> view Entity requires w.alive(id) { w.slots[id.n.to_u64()].e }
+
+/// Changes an entity, if it is alive.
+pub fn World.edit(mut w: World, id: EntityId, change: |mut Entity| -> ()) {
+    if w.alive(id) { change(mut w.slots[id.n.to_u64()].e) }
+}
+
+/// How many entities there is or was a place for.
+pub fn World.places(w: World) -> u64 { w.slots.len() }
+
+/// Every entity.
+pub fn World.all(w: World) -> Vec<EntityId> {
+    let ids: Vec<EntityId> = Vec.with_capacity<EntityId>(w.slots.len())
+    for n in 0..w.slots.len() { if w.slots[n].live { ids.push(EntityId { n: n.to_u32(), made: w.slots[n].made }) } }
+    move ids
+}
+
+pub fn World.of_kind(w: World, kind: str) -> Vec<EntityId> {
+    let ids: Vec<EntityId> = []
+    for n in 0..w.slots.len() { if w.slots[n].live && w.slots[n].e.kind == kind { ids.push(EntityId { n: n.to_u32(), made: w.slots[n].made }) } }
+    move ids
+}
+
+/// The entity with a name of its own.
+pub fn World.named(w: World, name: str) -> Option<EntityId> {
+    for n in 0..w.slots.len() { if w.slots[n].live && w.slots[n].e.name == name { return .Some(EntityId { n: n.to_u32(), made: w.slots[n].made }) } }
+    .None
+}
+
+/// The entities of body "touch" that this mover touched in the last step.
+pub fn World.touched_by(w: World, id: EntityId) -> Vec<EntityId> {
+    let ids: Vec<EntityId> = []
+    for (mover, other) in w.touches { if mover == id { ids.push(other) } }
+    move ids
+}
+
+/// The height of whatever is straight below an entity, or `.None` above an endless drop.
+pub fn World.below(w: World, id: EntityId) -> Option<f32> {
+    if !w.alive(id) { return .None }
+    let e = w.get(id)
+    let me = e.space() ?? Box3.standing(e.pos.x, e.pos.y, e.pos.z, 0.01, 0.01, 0.01)
+    let high: Option<f32> = if w.ground { .Some(0.0) } else { .None }
+    for s in w.solids() {
+        let over = me.lo.x < s.hi.x && s.lo.x < me.hi.x && me.lo.z < s.hi.z && s.lo.z < me.hi.z
+        if over && s.hi.y <= me.lo.y + 0.05 && s.hi.y > (high ?? -1000000.0f32) { high = .Some(s.hi.y) }
+    }
+    high
+}
+
+/// How far one can see along the way from `a` to `b` before something solid, from 0 to 1. Good for
+/// cameras that should not go through walls, for shots, and for guards that look around.
+pub fn World.clear_way(w: World, a: math.Vec3, b: math.Vec3) -> f32 {
+    let far: f32 = 1.0
+    for s in w.solids() { far = std.num.min<f32>(far, s.hit_by(a, b)) }
+    if w.ground && b.y < 0.0 && a.y > 0.0 { far = std.num.min<f32>(far, a.y / (a.y - b.y)) }
+    far
+}
+
+priv fn World.solids(w: World) -> Vec<Box3> {
+    let boxes: Vec<Box3> = []
+    for s in w.slots { if s.live && is_how(s.e, .Solid) { if s.e.space() is .Some(b) { boxes.push(b) } } }
+    move boxes
+}
+
+priv fn is_how(e: Entity, how: How) -> bool {
+    match e.body { .Some(c) => c.how == how, .None => false }
+}
+
+/// Moves everything on by one update: trips, riders, falling, walking, and who touches what.
+pub fn World.step(mut w: World) {
+    w.time += STEP
+    let movers: Vec<u64> = []
+    let touchy: Vec<u64> = []
+    for n in 0..w.slots.len() {
+        if !w.slots[n].live { continue }
+        if is_how(w.slots[n].e, .Mover) { movers.push(n) }
+        if is_how(w.slots[n].e, .Touch) { touchy.push(n) }
+        w.slots[n].e.turn += w.slots[n].e.spin * STEP
+    }
+    w.travel(movers)
+    let solids = w.solids()
+    for n in movers { w.fall(n, solids) }
+    w.find_touches(movers, touchy)
+}
+
+/// Which movers and loose things are at which touch things.
+priv fn World.find_touches(mut w: World, movers: Vec<u64>, touchy: Vec<u64>) {
+    w.touches.clear()
+    for m in movers {
+        let .Some(a) = w.slots[m].e.space() else { continue }
+        for t in touchy {
+            if w.slots[t].e.space() is .Some(b) {
+                if a.overlaps(b) {
+                    let (me, other) = (EntityId { n: m.to_u32(), made: w.slots[m].made }, EntityId { n: t.to_u32(), made: w.slots[t].made })
+                    w.touches.push((me, other))
+                }
+            }
+        }
+    }
+}
+
+/// Moves everything that is on a trip, taking along whoever stands on it.
+priv fn World.travel(mut w: World, movers: Vec<u64>) {
+    for n in 0..w.slots.len() {
+        if !w.slots[n].live { continue }
+        let .Some(trip) = w.slots[n].e.trip else { continue }
+        let there = w.along(trip)
+        let old = w.slots[n].e.space()
+        let to = trip.from.add(trip.to.sub(trip.from).scale(there))
+        let by = to.sub(w.slots[n].e.pos)
+        w.slots[n].e.pos = to
+        if !is_how(w.slots[n].e, .Solid) { continue }
+        let (.Some(was), .Some(now)) = (old, w.slots[n].e.space()) else { continue }
+        let solids = w.solids()
+        for m in movers {
+            let .Some(me) = w.slots[m].e.space() else { continue }
+            let over = me.lo.x < was.hi.x && was.lo.x < me.hi.x && me.lo.z < was.hi.z && was.lo.z < me.hi.z
+            let riding = over && w.slots[m].e.vel.y <= 0.0 && (me.lo.y - was.hi.y).abs() < 0.05
+            let went = if riding {
+                // Up or down with it first, then along, stopping at walls.
+                let lifted = me.moved(0.0, now.hi.y - me.lo.y, 0.0)
+                slide3(lifted, by.x, 0.0, by.z, solids, 0.0 - FAR).body.lo.sub(me.lo)
+            } else if me.overlaps(now) {
+                by
+            } else {
+                continue
+            }
+            w.slots[m].e.pos = w.slots[m].e.pos.add(went)
+        }
+    }
+}
+
+/// How many numbers describe one body, in the order of physics_host.c.
+pub const RECORD: u64 = 32
+
+/// The first half of a step with physics: moves whatever is on a trip or spins, and lists every body.
+pub fn World.to_physics(mut w: World) -> Vec<f32> {
+    w.time += STEP
+    let out: Vec<f32> = []
+    for n in 0..w.slots.len() {
+        if !w.slots[n].live { continue }
+        w.slots[n].e.turn += w.slots[n].e.spin * STEP
+        if w.slots[n].e.trip is .Some(t) { w.slots[n].e.pos = t.from.add(t.to.sub(t.from).scale(w.along(t))) }
+        let e = w.slots[n].e
+        let .Some(c) = e.body else { continue }
+        let how: f32 = match c.how { .Solid => 1.0, .Mover => 2.0, .Loose => 3.0, .Touch => continue }
+        let shape: f32 = match c.shape { .Box => 0.0, .Ball => 1.0, .Tube => 2.0 }
+        let (s, at, q) = (c.size.mul(e.size), c.at.mul(e.size), if c.how == .Mover { math.Quat.IDENTITY } else { e.facing() })
+        let weight = if c.weight > 0.0 { c.weight } else if c.how == .Mover { 70.0 } else { std.num.max<f32>(s.x * s.y * s.z * 300.0, 0.05) }
+        let moves = if e.trip is .Some(_) { true } else { e.spin != 0.0 }
+        for v in [
+            n.to_f32(), w.slots[n].made.to_f32(), how, shape, s.x, s.y, s.z, at.x, at.y, at.z, e.pos.x, e.pos.y, e.pos.z, q.x, q.y, q.z, q.w,
+            e.vel.x, e.vel.y, e.vel.z, e.tumble.x, e.tumble.y, e.tumble.z, weight, c.bounce, c.grip,
+            if moves { 1.0f32 } else { 0.0 }, if e.grounded { 1.0f32 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0,
+        ] { out.push(v) }
+    }
+    move out
+}
+
+/// The second half: takes over what the physics worked out. `hits` holds 6 numbers for each hit.
+pub fn World.from_physics(mut w: World, records: Vec<f32>, hits: [f32]) {
+    let movers: Vec<u64> = []
+    let touchy: Vec<u64> = []
+    for i in 0..records.len() / RECORD {
+        let r = i * RECORD
+        let n = records[r].to_u64()
+        let how = records[r + 2]
+        if how == 1.0 { continue }
+        movers.push(n)
+        w.slots[n].e.pos = math.Vec3.new(records[r + 10], records[r + 11], records[r + 12])
+        w.slots[n].e.vel = math.Vec3.new(records[r + 17], records[r + 18], records[r + 19])
+        if how == 2.0 {
+            w.slots[n].e.grounded = records[r + 27] > 0.0
+            w.slots[n].e.landed = records[r + 28]
+        } else {
+            w.slots[n].e.lean = math.Quat { x: records[r + 13], y: records[r + 14], z: records[r + 15], w: records[r + 16] }
+            w.slots[n].e.turn = 0.0
+            w.slots[n].e.tumble = math.Vec3.new(records[r + 20], records[r + 21], records[r + 22])
+        }
+    }
+    for n in 0..w.slots.len() { if w.slots[n].live && is_how(w.slots[n].e, .Touch) { touchy.push(n) } }
+    w.find_touches(movers, touchy)
+    w.hits.clear()
+    for i in 0..hits.len() / 6 {
+        let h = i * 6
+        w.hits.push(Hit { a: w.id_at(hits[h]), b: w.id_at(hits[h + 1]), at: math.Vec3.new(hits[h + 2], hits[h + 3], hits[h + 4]), speed: hits[h + 5] })
+    }
+}
+
+/// The entity behind a number from the physics, or `.None` for the ground.
+pub fn World.id_at(w: World, n: f32) -> Option<EntityId> {
+    if n < 0.0 || n.to_u64() >= w.slots.len() || !w.slots[n.to_u64()].live { return .None }
+    .Some(EntityId { n: n.to_u32(), made: w.slots[n.to_u64()].made })
+}
+
+/// The number the physics knows an entity by.
+pub fn EntityId.number(id: EntityId) -> i32 { id.n.to_i32() }
+
+/// Throws loose things away from a point, less the further away they are. `speed` is in metres a second
+/// for a 10 kilogram thing at the middle; heavier ones move less.
+pub fn World.blast(mut w: World, at: math.Vec3, reach: f32, speed: f32) {
+    for n in 0..w.slots.len() {
+        if !w.slots[n].live || !is_how(w.slots[n].e, .Loose) { continue }
+        let .Some(b) = w.slots[n].e.space() else { continue }
+        let away = b.lo.add(b.hi).scale(0.5).sub(at)
+        let far = away.length()
+        if far >= reach { continue }
+        let weight = match w.slots[n].e.body { .Some(c) => if c.weight > 0.0 { c.weight } else { 10.0 }, .None => 10.0 }
+        let push = speed * (1.0 - far / reach) * std.num.min<f32>(std.f32.sqrt(10.0 / weight), 2.0)
+        let way = if far > 0.001 { away.scale(1.0 / far) } else { math.Vec3.new(0.0, 1.0, 0.0) }
+        w.slots[n].e.vel = w.slots[n].e.vel.add(way.scale(push)).add(math.Vec3.new(0.0, push * 0.35, 0.0))
+    }
+}
+
+/// How far along a trip things are at the moment: there and back again, slowing down smoothly at both ends.
+priv fn World.along(w: World, t: Trip) -> f32 { 0.5 - 0.5 * std.f32.cos(w.time / t.seconds * 3.1415927) }
+
+/// Further down than any level goes.
+priv const FAR: f32 = 1000000.0
+
+priv fn World.fall(mut w: World, n: u64, solids: Vec<Box3>) {
+    let .Some(me) = w.slots[n].e.space() else { return }
+    let v = w.slots[n].e.vel
+    // A top speed keeps a long fall from skipping through floors or taking many steps to work out.
+    v.y = std.num.max<f32>(v.y - w.gravity * STEP, -60.0)
+    let to = slide3(me, v.x * STEP, v.y * STEP, v.z * STEP, solids, if w.ground { 0.0 } else { 0.0 - FAR })
+    // Standing still also falls a little each step, so only a real drop counts as landing.
+    w.slots[n].e.landed = if to.grounded && v.y < -3.0 { 0.0 - v.y } else { 0.0 }
+    if to.grounded || (to.hit_head && v.y > 0.0) { v.y = 0.0 }
+    let pos = w.slots[n].e.pos.add(to.body.lo.sub(me.lo))
+    if w.edge > 0.0 {
+        pos.x = std.num.clamp<f32>(pos.x, 0.0 - w.edge, w.edge)
+        pos.z = std.num.clamp<f32>(pos.z, 0.0 - w.edge, w.edge)
+    }
+    w.slots[n].e.pos = pos
+    w.slots[n].e.vel = v
+    w.slots[n].e.grounded = to.grounded
+}
+
+/// Three numbers from a file, or `otherwise` when they were left out.
+priv fn three(v: Vec<f32>, otherwise: f32, what: str) -> math.Vec3 fails { BadLevel } {
+    if v.len() == 0 { return math.Vec3.new(otherwise, otherwise, otherwise) }
+    if v.len() != 3 { fail BadLevel { why: "$what needs three numbers." } }
+    for x in v { if !(x.abs() < 100000.0) { fail BadLevel { why: "$what is too large." } } }
+    math.Vec3.new(v[0], v[1], v[2])
+}
+
+priv fn three_sizes(v: Vec<f32>, what: str) -> math.Vec3 fails { BadLevel } {
+    let s = three(v, 1.0, what)?
+    if !(s.x > 0.0 && s.y > 0.0 && s.z > 0.0) { fail BadLevel { why: "$what has to be above 0." } }
+    s
+}
+
+/// The number in a colour such as "#6be7ff".
+pub fn color_number(text: str) -> Option<u32> {
+    let b = std.bytes.of_str(text)
+    if b.len() != 7 || b[0] != 35 { return .None }
+    let n: u32 = 0
+    for i: u64 in 1..7 {
+        let c = b[i]
+        let d = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { return .None }
+        n = n * 16 + d.to_u32()
+    }
+    .Some(n)
+}
+
+/// Builds a level. `kinds` is the game's file of kinds. `mesh` and `texture` turn a name into the
+/// renderer's number, or 0 when there is no such thing.
+pub fn World.load(level: Level, kinds: Level, mesh: |str| -> u32, texture: |str| -> u32) -> World fails { BadLevel } {
+    let w = World { ground: level.ground }
+    for n in 0..level.things.len() {
+        let t = level.things[n]
+        let found: Option<u64> = .None
+        for k in 0..kinds.things.len() { if kinds.things[k].kind == t.kind { found = .Some(k) } }
+        let .Some(k) = found else {
+            let known = ""
+            for x in kinds.things { known.push(if known.len() == 0 { x.kind } else { ", ${x.kind}" }) }
+            fail BadLevel { why: "Thing ${n + 1} is a \"${t.kind}\", which this game does not know.\nIt knows: $known." }
+        }
+        if t.at.len() == 0 { fail BadLevel { why: "Thing ${n + 1} (${t.kind}): \"at\" is missing." } }
+        let _ = w.spawn(entity_of(t, kinds.things[k], "Thing ${n + 1} (${t.kind}):", mesh, texture)?)
+    }
+    for k in kinds.things { w.kinds.push(entity_of(k, k, "In the file of kinds, \"${k.kind}\":", mesh, texture)?) }
+    move w
+}
+
+/// Adds a new entity of a kind from the game's file of kinds. `.None` when there is no such kind.
+pub fn World.make(mut w: World, kind: str, at: math.Vec3) -> Option<EntityId> {
+    for n in 0..w.kinds.len() {
+        if w.kinds[n].kind == kind {
+            let e = w.kinds[n].clone()
+            e.pos = at
+            return .Some(w.spawn(move e))
+        }
+    }
+    .None
+}
+
+/// One entity from a thing and its kind.
+priv fn entity_of(t: Thing, base: Thing, who: str, mesh: |str| -> u32, texture: |str| -> u32) -> Entity fails { BadLevel } {
+    let pos = three(t.at, 0.0, "$who \"at\"")?
+    // Blame the file that holds the mistake.
+    let shared = "In the file of kinds, \"${t.kind}\":"
+    let whose = if t.look.len() > 0 { who.clone() } else { shared.clone() }
+    let parts: Vec<Part> = []
+    for l in if t.look.len() > 0 { t.look } else { base.look } {
+        let (m, x) = (mesh(l.mesh), texture(l.texture))
+        if m == 0 { fail BadLevel { why: "$whose there is no mesh called \"${l.mesh}\"." } }
+        if x == 0 { fail BadLevel { why: "$whose there is no texture called \"${l.texture}\"." } }
+        let .Some(tint) = color_number(l.color) else { fail BadLevel { why: "$whose \"${l.color}\" is not a colour like \"#6be7ff\"." } }
+        parts.push(Part { mesh: m, texture: x, tint, at: three(l.at, 0.0, "$whose the look's \"at\"")?, size: three_sizes(l.size, "$whose the look's \"size\"")? })
+    }
+    let body: Option<Collider> = .None
+    let loose = false
+    if (if t.body is .Some(_) { t.body } else { base.body }) is .Some(b) {
+        let whose = if t.body is .Some(_) { who.clone() } else { shared.clone() }
+        let how: How = if b.how == "solid" { .Solid } else if b.how == "mover" { .Mover } else if b.how == "touch" { .Touch } else if b.how == "loose" { .Loose } else {
+            fail BadLevel { why: "$whose a body is \"solid\", \"mover\", \"touch\" or \"loose\", not \"${b.how}\"." }
+        }
+        let shape: Shape = if b.shape == "box" { .Box } else if b.shape == "ball" { .Ball } else if b.shape == "tube" { .Tube } else {
+            fail BadLevel { why: "$whose a shape is \"box\", \"ball\" or \"tube\", not \"${b.shape}\"." }
+        }
+        if !(b.weight >= 0.0 && b.weight <= 1000000.0) { fail BadLevel { why: "$whose the body's \"weight\" has to be 0 or more kilograms." } }
+        if !(b.bounce >= 0.0 && b.bounce <= 1.0 && b.grip >= 0.0 && b.grip <= 2.0) { fail BadLevel { why: "$whose \"bounce\" goes from 0 to 1 and \"grip\" from 0 to 2." } }
+        loose = how == .Loose
+        body = .Some(Collider {
+            how, shape, weight: b.weight, bounce: b.bounce, grip: b.grip
+            size: three_sizes(b.size, "$whose the body's \"size\"")?, at: three(b.at, 0.0, "$whose the body's \"at\"")?
+        })
+    }
+    let trip: Option<Trip> = .None
+    if (if t.path is .Some(_) { t.path } else { base.path }) is .Some(p) {
+        if !(p.seconds >= 0.1 && p.seconds < 10000.0) { fail BadLevel { why: "$who the path's \"seconds\" has to be 0.1 or more." } }
+        if p.to.len() == 0 { fail BadLevel { why: "$who the path's \"to\" is missing." } }
+        trip = .Some(Trip { from: pos, to: three(p.to, 0.0, "$who the path's \"to\"")?, seconds: p.seconds })
+    }
+    let tilt = three(if t.tilt.len() > 0 { t.tilt } else { base.tilt }, 0.0, "$who \"tilt\"")?.scale(0.017453292)
+    let lean = math.Quat.from_rotation_y(tilt.y).mul(math.Quat.from_rotation_x(tilt.x)).mul(math.Quat.from_rotation_z(tilt.z))
+    let turn = t.turn * 0.017453292
+    Entity {
+        kind: t.kind.clone()
+        name: t.name.clone()
+        pos
+        // A loose thing keeps its whole direction in one place, because it tumbles every way.
+        turn: if loose { 0.0 } else { turn }
+        lean: if loose { math.Quat.from_rotation_y(turn).mul(lean) } else { lean }
+        size: three_sizes(if t.size.len() > 0 { t.size } else { base.size }, "$who \"size\"")?
+        parts: move parts
+        body
+        trip
+        spin: (if t.spin != 0.0 { t.spin } else { base.spin }) * 0.017453292
+        bob: if t.bob != 0.0 { t.bob } else { base.bob }
+    }
+}

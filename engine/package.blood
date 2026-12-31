@@ -1,0 +1,6 @@
+/// Game rules that need no window: input, collisions, tile maps and dice. `render` draws.
+Package {
+    name: "engine"
+    caps: []
+    deps: [Dep { name: "math", source: .Blood }]
+}

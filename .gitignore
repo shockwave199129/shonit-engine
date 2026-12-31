@@ -1,0 +1,28 @@
+# What Blood builds
+.blood/
+*.exe
+*.pdb
+/archer
+/showroom
+/crystal
+/dungeon
+/cube
+/shonit-editor
+
+# Exported games, and the keys that lock them. Keep a copy of the keys somewhere safe
+finished/
+*.key
+
+# Old copies that the editor keeps when it saves
+*.bak
+*.new
+
+# Models that you may use but not hand out. They take the place of those with the same name
+games/*/models/own/
+
+# Windows and editors
+Thumbs.db
+desktop.ini
+__pycache__/
+.vs/
+.vscode/

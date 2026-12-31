@@ -1,0 +1,46 @@
+/// Exporting, without the compiler.
+namespace studio.tests
+
+test "code, notes, keys and old copies stay behind" {
+    for path in ["game/game.blood", "README.md", "models/CREDITS.md", "release.key", "levels/hall.json.bak", "icon.png", ".git/config", "levels/.hidden"] { assert !ship.goes_along(path) }
+    for path in ["things.json", "levels/hall.json", "models/shrine/hall.glb", "assets/music.ogg", "assets/hero.png"] { assert ship.goes_along(path) }
+}
+
+test "one of your own models takes the place of the usual one" {
+    assert (ship.stands_for("models/own/slime.glb") ?? "") == "models/slime.glb"
+    assert ship.stands_for("models/slime.glb").is_none()
+    assert ship.goes_along("models/own/slime.glb")
+}
+
+test "every game that can be exported is there, with all the files it asks for" {
+    provide { ship.Files } {
+        for (game, title) in studio.GAMES {
+            assert title.len() > 0
+            let home = ship.list("games/$game")
+            assert home.contains("package.blood")
+        }
+        let archer_files = ship.list("games/archer")
+        for path in archer.game.FILES { assert archer_files.contains(path.replace("games/archer/", "")) }
+        let hall = ship.list("games/showroom")
+        for path in showroom.game.FILES { assert hall.contains(path.replace("games/showroom/", "")) }
+        let islands = ship.list("games/crystal")
+        for path in crystal.game.FILES { assert islands.contains(path.replace("games/crystal/", "")) }
+    }
+}
+
+test "a game that is not there says so" {
+    provide { ship.Files } {
+        let j = ship.Job.new("no such game", "Nothing")
+        j.step()
+        assert j.over() && j.now().contains("no such game")
+    }
+}
+
+test "games unlock with the same code that locks them" {
+    provide { render.Host } {
+        for file in ["seal.h", "old_glibc.h"] {
+            let (a, b) = { (render.read_text("render/$file")?, render.read_text("ship/$file")?) } catch { render.Failed { .. } => ("", "-") }
+            assert a == b
+        }
+    }
+}

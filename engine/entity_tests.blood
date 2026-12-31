@@ -1,0 +1,166 @@
+namespace engine.entity_tests
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+priv fn thing(kind: str, at: math.Vec3, how: engine.How, size: math.Vec3) -> engine.Entity {
+    engine.Entity { kind: kind.clone(), pos: at, body: .Some(engine.Collider { how, size, at: math.Vec3.ZERO }) }
+}
+
+test "an id never comes to mean a different entity" {
+    let w = engine.World.new()
+    let a = w.spawn(thing("a", v(0.0, 0.0, 0.0), .Solid, v(1.0, 1.0, 1.0)))
+    w.remove(a)
+    w.remove(a)
+    let b = w.spawn(thing("b", v(0.0, 0.0, 0.0), .Solid, v(1.0, 1.0, 1.0)))
+    let c = w.spawn(thing("c", v(0.0, 0.0, 0.0), .Solid, v(1.0, 1.0, 1.0)))
+    assert !w.alive(a) && w.alive(b) && w.alive(c) && a != b && b != c
+    w.edit(a, { mut e => e.kind = "changed" })
+    assert w.get(b).kind == "b" && w.all().len() == 2 && w.of_kind("a").len() == 0
+}
+
+test "a mover falls, lands exactly on top once, and stays" {
+    let w = engine.World.new()
+    let _ = w.spawn(thing("rock", v(0.0, 0.0, 0.0), .Solid, v(2.0, 1.0, 2.0)))
+    let m = w.spawn(thing("me", v(0.0, 4.0, 0.0), .Mover, v(0.5, 1.0, 0.5)))
+    let landings: u64 = 0
+    for _ in 0..200 {
+        w.step()
+        if w.get(m).landed > 0.0 { landings += 1 }
+    }
+    assert near(w.get(m).pos.y, 1.0) && w.get(m).grounded && landings == 1
+    assert near(w.below(m) ?? -1.0, 1.0)
+}
+
+test "a platform carries its rider sideways, up and down, but not someone beside it" {
+    for to in [v(6.0, 0.0, 0.0), v(0.0, 5.0, 0.0), v(3.0, 3.0, -3.0)] {
+        let w = engine.World.new()
+        let p = w.spawn(engine.Entity { trip: .Some(engine.Trip { from: v(0.0, 0.0, 0.0), to, seconds: 2.0 }), ..thing("platform", v(0.0, 0.0, 0.0), .Solid, v(2.0, 0.5, 2.0)) })
+        let rider = w.spawn(thing("me", v(0.4, 0.5, 0.0), .Mover, v(0.5, 1.0, 0.5)))
+        let other = w.spawn(thing("you", v(0.0, 0.0, 9.0), .Mover, v(0.5, 1.0, 0.5)))
+        for _ in 0..480 {
+            w.step()
+            let off = w.get(rider).pos.sub(w.get(p).pos)
+            assert (off.x - 0.4).abs() < 0.05 && (off.y - 0.5).abs() < 0.05 && off.z.abs() < 0.05
+        }
+        assert near(w.get(other).pos.z, 9.0)
+    }
+}
+
+test "without ground things fall for ever, and nothing is below them" {
+    let w = engine.World.new()
+    w.ground = false
+    let m = w.spawn(thing("me", v(0.0, 0.0, 0.0), .Mover, v(0.5, 1.0, 0.5)))
+    for _ in 0..300 { w.step() }
+    assert w.get(m).pos.y < -50.0 && w.below(m) is .None
+}
+
+test "touching is noticed while it lasts, and does not block" {
+    let w = engine.World.new()
+    let m = w.spawn(thing("me", v(0.0, 0.0, 0.0), .Mover, v(0.5, 1.0, 0.5)))
+    let coin = w.spawn(thing("coin", v(2.0, 0.0, 0.0), .Touch, v(0.5, 0.5, 0.5)))
+    let felt: u64 = 0
+    for _ in 0..60 {
+        w.edit(m, { mut e => e.vel.x = 4.0 })
+        w.step()
+        if w.touched_by(m).len() > 0 {
+            assert w.touched_by(m)[0] == coin
+            felt += 1
+        }
+    }
+    assert felt > 5 && felt < 30 && w.get(m).pos.x > 3.5
+}
+
+priv fn load(level: str) -> engine.World fails { engine.BadLevel } {
+    let kinds = engine.Level.parse("{\"things\": [{\"kind\": \"rock\", \"spin\": 90, \"look\": [{\"mesh\": \"box\"}], \"body\": {\"how\": \"solid\"}}]}")?
+    engine.World.load(engine.Level.parse(level)?, kinds, { m => if m == "box" { 1u32 } else { 0u32 } }, { t => if t == "white" { 1u32 } else { 0u32 } })?
+}
+
+priv fn mistake(things: str) -> str { { let _ = load("{\"things\": [$things]}")?; "" } catch { engine.BadLevel { why } => move why } }
+
+test "a thing takes what it leaves out from its kind, and can change any of it" {
+    let w = load("{\"things\": [{\"kind\": \"rock\", \"at\": [1, 2, 3]}, {\"kind\": \"rock\", \"name\": \"big\", \"at\": [0, 0, 0], \"size\": [5, 5, 5], \"spin\": 10, \"look\": [{\"mesh\": \"box\", \"color\": \"#FF0080\"}]}]}")?
+    let ids = w.of_kind("rock")
+    assert w.get(ids[0]).parts[0].tint == 0xffffff && near(w.get(ids[0]).spin, 1.5708) && near(w.get(ids[0]).pos.z, 3.0)
+    let .Some(big) = w.named("big") else { return }
+    assert big == ids[1] && w.get(big).parts[0].tint == 0xff0080 && w.get(big).size.x == 5.0 && w.get(big).body is .Some(_)
+}
+
+test "mistakes in things are explained" {
+    assert mistake("{\"kind\": \"rok\", \"at\": [0, 0, 0]}").contains("It knows: rock")
+    assert mistake("{\"kind\": \"rock\"}").contains("missing")
+    assert mistake("{\"kind\": \"rock\", \"at\": [0, 0]}").contains("three numbers")
+    assert mistake("{\"kind\": \"rock\", \"at\": [0, 0, 0], \"size\": [1, 0, 1]}").contains("above 0")
+    assert mistake("{\"kind\": \"rock\", \"at\": [0, 0, 0], \"look\": [{\"mesh\": \"bax\"}]}").contains("bax")
+    assert mistake("{\"kind\": \"rock\", \"at\": [0, 0, 0], \"look\": [{\"mesh\": \"box\", \"color\": \"red\"}]}").contains("colour")
+    assert mistake("{\"kind\": \"rock\", \"at\": [0, 0, 0], \"body\": {\"how\": \"soft\"}}").contains("soft")
+    assert mistake("{\"kind\": \"rock\", \"at\": [0, 0, 0], \"path\": {\"to\": [1, 1, 1], \"seconds\": 0}}").contains("seconds")
+}
+
+@tag("speed")
+test "2,000 solid things and 50 movers step quickly" {
+    let w = engine.World.new()
+    for n: u64 in 0..2000 { let _ = w.spawn(thing("rock", v((n % 50).to_f32() * 3.0, 0.0, (n / 50).to_f32() * 3.0), .Solid, v(1.0, 1.0, 1.0))) }
+    for n: u64 in 0..50 { let _ = w.spawn(thing("me", v(n.to_f32() * 3.0, 3.0, 1.5), .Mover, v(0.5, 1.0, 0.5))) }
+    let from = std.perf.now_ns()
+    for _ in 0..60 { w.step() }
+    let each = (std.perf.now_ns() - from) / 60
+    // Unoptimised test builds are slow; this only catches something going badly wrong.
+    assert each < 100_000_000
+}
+
+priv fn wall_at(z: f32) -> engine.Entity {
+    engine.Entity { kind: "wall", pos: math.Vec3.new(0.0, 0.0, z), body: .Some(engine.Collider { how: .Solid, size: math.Vec3.new(4.0, 3.0, 1.0), at: math.Vec3.ZERO }) }
+}
+
+test "a line is stopped by the nearest wall, and by nothing in the open" {
+    let w = engine.World.new()
+    let _ = w.spawn(wall_at(-5.0))
+    let _ = w.spawn(wall_at(-8.0))
+    let eye = math.Vec3.new(0.0, 1.0, 0.0)
+    let far = w.clear_way(eye, math.Vec3.new(0.0, 1.0, -10.0))
+    assert far > 0.449 && far < 0.451
+    assert w.clear_way(eye, math.Vec3.new(0.0, 1.0, 10.0)) == 1.0
+    assert w.clear_way(eye, math.Vec3.new(0.0, 1.0, -4.0)) == 1.0
+    // The ground stops it too.
+    assert w.clear_way(eye, math.Vec3.new(3.0, -1.0, 0.0)) == 0.5
+}
+
+test "an animation played once is not cut short by one that repeats, unless told to" {
+    let m = engine.Motion.new("Idle")
+    m.play_once("Punch", 0.5)
+    m.play("Idle")
+    assert m.clip == "Punch" && m.busy() && m.mix == 0.0 && m.before == "Idle"
+    for _ in 0..31 { m.step(1.0) }
+    assert !m.busy() && m.mix == 1.0
+    m.play("Idle")
+    assert m.clip == "Idle" && m.before == "Punch" && m.before_hold
+    m.play_once("Punch", 0.5)
+    m.stop()
+    m.play("Run")
+    assert m.clip == "Run"
+}
+
+priv fn wide_wall(x: f32, z: f32, wide: f32, deep: f32) -> engine.Entity {
+    engine.Entity { kind: "wall", pos: math.Vec3.new(x, 0.0, z), body: .Some(engine.Collider { how: .Solid, size: math.Vec3.new(wide, 3.0, deep), at: math.Vec3.ZERO }) }
+}
+
+test "the way round a wall leads round it, and a closed room has none" {
+    let w = engine.World.new()
+    let _ = w.spawn(wide_wall(0.0, 0.0, 10.0, 0.5))
+    for e in [(20.0f32, 17.0f32, 6.0f32, 0.5f32), (20.0, 23.0, 6.0, 0.5), (17.0, 20.0, 0.5, 6.0), (23.0, 20.0, 0.5, 6.0)] { let _ = w.spawn(wide_wall(e.0, e.1, e.2, e.3)) }
+    let p = engine.Paths.new(w, 25.0, 0.5, 0.6)
+    let goal = math.Vec3.new(0.0, 0.0, -4.0)
+    p.lead_to(goal)
+    let at = math.Vec3.new(1.0, 0.0, 4.0)
+    let went: f32 = 0.0
+    for _ in 0..200 {
+        let .Some(d) = p.way(at) else { break }
+        at = at.add(d.scale(0.2))
+        went += 0.2
+        assert p.free(at)
+    }
+    assert at.sub(goal).length() < 1.0 && went > 11.0 && went < 18.0
+    assert p.way(math.Vec3.new(20.0, 0.0, 20.0)) is .None
+}

@@ -1,0 +1,154 @@
+/// Where the time of each frame goes. F3 shows it while a game is being made; finished games do not have it.
+namespace render
+
+/// Says that a part of `update` begins, and that the one before is over. The profiler shows how long each
+/// takes. An empty name ends the last one.
+pub fn part(name: str) needs { Host } { Host.part(std.bytes.of_str(name).view_of()) }
+
+/// One frame, in milliseconds.
+@derive(Copy)
+priv struct Spent { update: f32, draw: f32, send: f32, wait: f32 }
+
+fn Spent.all(s: Spent) -> f32 { s.update + s.draw + s.send + s.wait }
+
+/// How many frames it remembers.
+priv const FRAMES: u64 = 600
+/// How many it shows.
+priv const SHOWN: u64 = 240
+
+pub struct Profile {
+    pub open: bool = false
+    /// The last frames, going round.
+    priv frames: Vec<Spent> = []
+    priv next: u64 = 0
+    priv parts: Vec<(str, f32, f32)> = []
+    priv drawn: Vec<u32> = [0, 0, 0, 0]
+    /// Said for a while after something was kept.
+    priv said: str = ""
+    priv said_for: u64 = 0
+}
+
+pub fn Profile.new() -> Profile { Profile {} }
+
+/// Takes in one frame, in nanoseconds. `send` includes `wait`.
+pub fn Profile.add(mut p: Profile, update: u64, draw: u64, send: u64, wait: u64) needs { Host } {
+    let s = Spent { update: milli(update), draw: milli(draw), wait: milli(wait), send: milli(if send > wait { send - wait } else { 0 }) }
+    if p.frames.len() < FRAMES { p.frames.push(s) } else { p.frames[p.next] = s }
+    p.next = (p.next + 1) % FRAMES
+    if p.said_for > 0 { p.said_for -= 1 }
+    let buf: Vec<u8> = Vec.filled<u8>(2048, 0u8)
+    let n = Host.parts(mut buf.view_of_mut()).to_u64()
+    if !p.open { return }
+    Host.drawn(mut p.drawn.view_of_mut())
+    p.parts.clear()
+    let text = std.text.from_utf8_lossy(buf.view_of()[0..n])
+    for line in text.split("\n") {
+        let bits: Vec<str> = []
+        for b in line.split("|") { bits.push(b.clone()) }
+        if bits.len() == 3 { p.parts.push((bits[0].clone(), whole(bits[1]) * 0.001, whole(bits[2]) * 0.001)) }
+    }
+}
+
+priv fn milli(ns: u64) -> f32 { ns.to_f32() * 1.0e-6 }
+
+priv fn whole(text: str) -> f32 {
+    let v: f32 = 0.0
+    for b in std.bytes.of_str(text).view_of() { if b >= 48 && b <= 57 { v = v * 10.0 + (b - 48).to_f32() } }
+    v
+}
+
+/// The frame that was `back` frames ago.
+fn Profile.ago(p: Profile, back: u64) -> Spent { p.frames[(p.next + p.frames.len() - 1 - back) % p.frames.len()] }
+
+/// Writes the frames it remembers to "profile.csv" in the game's own folder.
+pub fn Profile.keep(mut p: Profile) needs { Host } {
+    let out = "update ms,draw ms,send ms,wait ms\n"
+    for n in 0..p.frames.len() {
+        let s = p.ago(p.frames.len() - 1 - n)
+        out.push("${s.update},${s.draw},${s.send},${s.wait}\n")
+    }
+    p.said = { store("profile.csv", out)?; "Kept in profile.csv, in the game's own folder" } catch { Failed { why } => "Could not be kept: $why" }
+    p.said_for = 240
+}
+
+priv fn ms(v: f32) -> str {
+    let n = std.f32.round(v * 100.0).to_u64()
+    "${n / 100}.${if n % 100 < 10 { "0" } else { "" }}${n % 100}"
+}
+
+/// Four colours, for the four things a frame spends its time on.
+priv const COLORS: [u32; 4] = [0x4fb3ff, 0xffc53a, 0xff6f91, 0x3d4f5c]
+
+pub fn Profile.draw(p: Profile, mut s: Scene) {
+    if p.said_for > 0 {
+        s.no_camera()
+        let wide = text_width(p.said, 14.0) + 24.0
+        s.rect((s.w - wide) * 0.5, s.h - 60.0, wide, 26.0, rgba(0x0b1218, 0.9))
+        s.text(p.said, (s.w - wide) * 0.5 + 12.0, s.h - 56.0, 14.0, rgb(0xffffff))
+    }
+    if !p.open || p.frames.len() == 0 { return }
+    s.no_camera()
+    let (w, x) = (380.0f32, s.w - 392.0)
+    let tall: f32 = 232.0 + p.parts.len().to_f32() * 18.0 + (if p.parts.len() > 0 { 24.0 } else { 0.0 })
+    s.rect(x, 12.0, w, tall, rgba(0x0b1218, 0.88))
+    // The mean of the last second and the slowest frame in a hundred.
+    let sum = Spent { update: 0.0, draw: 0.0, send: 0.0, wait: 0.0 }
+    let count = std.num.min<u64>(p.frames.len(), 60)
+    for n in 0..count {
+        let f = p.ago(n)
+        sum = Spent { update: sum.update + f.update, draw: sum.draw + f.draw, send: sum.send + f.send, wait: sum.wait + f.wait }
+    }
+    let k = 1.0 / count.to_f32()
+    let all: Vec<f32> = []
+    for f in p.frames { all.push(f.all()) }
+    all.sort_by({ a, b => if a > b { .Less } else if a < b { .Greater } else { .Equal } })
+    let slow = all[all.len() / 100]
+    let mean = sum.all() * k
+    s.text("${std.f32.round(1000.0 / std.num.max<f32>(mean, 0.01)).to_u64()} fps", x + 14.0, 20.0, 20.0, rgb(0xffffff))
+    let low = "slowest 1 in 100: ${ms(slow)} ms"
+    s.text(low, x + w - 14.0 - text_width(low, 13.0), 26.0, 13.0, rgb(0xa9bcc8))
+    // One bar for each frame. The line is what 60 frames a second allow.
+    let (top, high) = (50.0f32, 90.0f32)
+    let per = high / 33.3
+    s.rect(x + 14.0, top, w - 28.0, high, rgba(0xffffff, 0.05))
+    let shown = std.num.min<u64>(p.frames.len(), SHOWN)
+    let wide = (w - 28.0) / SHOWN.to_f32()
+    for n in 0..shown {
+        let f = p.ago(n)
+        let y = top + high
+        let left = x + w - 14.0 - (n + 1).to_f32() * wide
+        for (v, c) in [(f.update, COLORS[0]), (f.draw, COLORS[1]), (f.send, COLORS[2]), (f.wait, COLORS[3])] {
+            let h = std.num.min<f32>(v * per, y - top)
+            y -= h
+            s.rect(left, y, wide, h, rgb(c))
+        }
+    }
+    s.rect(x + 14.0, top + high - 16.67 * per, w - 28.0, 1.0, rgba(0xffffff, 0.5))
+    let y = top + high + 8.0
+    for (name, v, c) in [("Game rules", sum.update * k, COLORS[0]), ("Listing what to draw", sum.draw * k, COLORS[1]), ("Preparing and sending", sum.send * k, COLORS[2]), ("Waiting for the card or screen", sum.wait * k, COLORS[3])] {
+        row(mut s, x, y, w, name, "${ms(v)} ms", .Some(c))
+        y += 18.0
+    }
+    let made = "${p.drawn[0]} draws   ${p.drawn[1]} copies   ${p.drawn[2]} thousand triangles   ${p.drawn[3]} bones"
+    s.text(made, x + 14.0, y, 12.0, rgb(0x8fa3b0))
+    if p.parts.len() == 0 { return }
+    y += 24.0
+    s.text("Parts of the game rules", x + 14.0, y, 12.0, rgb(0x8fa3b0))
+    let head = "usual      worst"
+    s.text(head, x + w - 14.0 - text_width(head, 12.0), y, 12.0, rgb(0x8fa3b0))
+    y += 18.0
+    for (name, usual, worst) in p.parts {
+        row(mut s, x, y, w, name, "${ms(usual)}     ${ms(worst)} ms", .None)
+        y += 18.0
+    }
+}
+
+priv fn row(mut s: Scene, x: f32, y: f32, w: f32, name: str, value: str, color: Option<u32>) {
+    let left = x + 14.0
+    if color is .Some(c) {
+        s.rect(left, y + 3.0, 10.0, 10.0, rgb(c))
+        left += 18.0
+    }
+    s.text(name, left, y, 13.0, rgb(0xeef4f7))
+    s.text(value, x + w - 14.0 - text_width(value, 13.0), y, 13.0, rgb(0xeef4f7))
+}

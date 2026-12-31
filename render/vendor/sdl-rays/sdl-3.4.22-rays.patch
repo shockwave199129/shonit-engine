@@ -1,0 +1,1298 @@
+diff -ruN a/include/SDL3/SDL_gpu_rays.h b/include/SDL3/SDL_gpu_rays.h
+--- a/include/SDL3/SDL_gpu_rays.h	1970-01-01 05:30:00.000000000 +0530
++++ b/include/SDL3/SDL_gpu_rays.h	2026-12-31 09:07:44.283767104 +0530
+@@ -0,0 +1,40 @@
++// Shonit Engine: ray tracing by the graphics card, added to SDL's GPU API. Not part of official SDL.
++// A ray mesh holds triangles, a ray scene holds placed copies of meshes, and a fragment shader asks
++// about it with HLSL's RayQuery. Look the functions up with SDL_LoadFunction, so that a game also runs
++// with an SDL that lacks them.
++#ifndef SDL_gpu_rays_h_
++#define SDL_gpu_rays_h_
++#include <SDL3/SDL_gpu.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct SDL_GPURayMesh SDL_GPURayMesh;
++typedef struct SDL_GPURayScene SDL_GPURayScene;
++
++typedef struct SDL_GPURayThing
++{
++    float rows[12];       // three rows of four that take the mesh into the world
++    Uint32 number;        // what the shader sees as InstanceID, up to 24 bits
++    SDL_GPURayMesh *mesh; // must have been built before the scene is
++} SDL_GPURayThing;
++
++// The last storage buffer of a fragment shader with this number property set to 1 is a ray scene.
++#define SDL_PROP_GPU_SHADER_CREATE_RAY_SCENE_NUMBER "SDL.gpu.shader.create.ray_scene"
++
++extern SDL_DECLSPEC bool SDLCALL SDL_GPUSupportsRayScenes(SDL_GPUDevice *device);
++// A mesh that does not change can be built only once, and is quicker for rays.
++extern SDL_DECLSPEC SDL_GPURayMesh * SDLCALL SDL_CreateGPURayMesh(SDL_GPUDevice *device, Uint32 triangles, bool changes);
++// Nine floats for each triangle. Like the next one, not to be called inside a pass.
++extern SDL_DECLSPEC bool SDLCALL SDL_BuildGPURayMesh(SDL_GPUCommandBuffer *command_buffer, SDL_GPURayMesh *mesh, const float *corners);
++extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPURayMesh(SDL_GPUDevice *device, SDL_GPURayMesh *mesh);
++extern SDL_DECLSPEC SDL_GPURayScene * SDLCALL SDL_CreateGPURayScene(SDL_GPUDevice *device, Uint32 most_things);
++extern SDL_DECLSPEC bool SDLCALL SDL_BuildGPURayScene(SDL_GPUCommandBuffer *command_buffer, SDL_GPURayScene *scene, const SDL_GPURayThing *things, Uint32 count);
++// For SDL_BindGPUFragmentStorageBuffers. Bind it after building; it stays the scene's own.
++extern SDL_DECLSPEC SDL_GPUBuffer * SDLCALL SDL_GetGPURaySceneBuffer(SDL_GPURayScene *scene);
++extern SDL_DECLSPEC void SDLCALL SDL_ReleaseGPURayScene(SDL_GPUDevice *device, SDL_GPURayScene *scene);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff -ruN a/src/dynapi/SDL_dynapi.sym b/src/dynapi/SDL_dynapi.sym
+--- a/src/dynapi/SDL_dynapi.sym	2026-12-31 09:07:44.084737463 +0530
++++ b/src/dynapi/SDL_dynapi.sym	2026-12-31 09:07:44.203131104 +0530
+@@ -1271,6 +1271,14 @@
+     SDL_LoadSurface_IO;
+     SDL_LoadSurface;
+     SDL_SetWindowFillDocument;
++    SDL_GPUSupportsRayScenes;
++    SDL_CreateGPURayMesh;
++    SDL_BuildGPURayMesh;
++    SDL_ReleaseGPURayMesh;
++    SDL_CreateGPURayScene;
++    SDL_BuildGPURayScene;
++    SDL_GetGPURaySceneBuffer;
++    SDL_ReleaseGPURayScene;
+     # extra symbols go here (don't modify this line)
+   local: *;
+ };
+diff -ruN a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+--- a/src/gpu/SDL_gpu.c	2026-12-31 09:07:44.091016274 +0530
++++ b/src/gpu/SDL_gpu.c	2026-12-31 09:07:44.206871410 +0530
+@@ -3659,3 +3659,93 @@
+         return SDL_GPU_TEXTUREFORMAT_INVALID;
+     }
+ }
++
++// Shonit Engine: ray scenes
++
++// These are not in SDL's own table of functions, so they are exported here.
++#ifdef SDL_PLATFORM_WINDOWS
++#define RAYS_EXPORT __declspec(dllexport)
++#else
++#define RAYS_EXPORT __attribute__((visibility("default")))
++#endif
++
++RAYS_EXPORT bool SDL_GPUSupportsRayScenes(SDL_GPUDevice *device)
++{
++    CHECK_DEVICE_MAGIC(device, false);
++    return device->CreateRayMesh != NULL;
++}
++
++RAYS_EXPORT SDL_GPURayMesh *SDL_CreateGPURayMesh(SDL_GPUDevice *device, Uint32 triangles, bool changes)
++{
++    CHECK_DEVICE_MAGIC(device, NULL);
++    if (!device->CreateRayMesh) {
++        SDL_Unsupported();
++        return NULL;
++    }
++    if (triangles == 0) {
++        SDL_InvalidParamError("triangles");
++        return NULL;
++    }
++    return device->CreateRayMesh(device->driverData, triangles, changes);
++}
++
++RAYS_EXPORT bool SDL_BuildGPURayMesh(SDL_GPUCommandBuffer *command_buffer, SDL_GPURayMesh *mesh, const float *corners)
++{
++    CHECK_PARAM(command_buffer == NULL) {
++        return SDL_InvalidParamError("command_buffer");
++    }
++    CHECK_PARAM(mesh == NULL) {
++        return SDL_InvalidParamError("mesh");
++    }
++    CHECK_PARAM(corners == NULL) {
++        return SDL_InvalidParamError("corners");
++    }
++    return COMMAND_BUFFER_DEVICE->BuildRayMesh(command_buffer, mesh, corners);
++}
++
++RAYS_EXPORT void SDL_ReleaseGPURayMesh(SDL_GPUDevice *device, SDL_GPURayMesh *mesh)
++{
++    CHECK_DEVICE_MAGIC(device, );
++    if (mesh) {
++        device->ReleaseRayMesh(device->driverData, mesh);
++    }
++}
++
++RAYS_EXPORT SDL_GPURayScene *SDL_CreateGPURayScene(SDL_GPUDevice *device, Uint32 most_things)
++{
++    CHECK_DEVICE_MAGIC(device, NULL);
++    if (!device->CreateRayScene) {
++        SDL_Unsupported();
++        return NULL;
++    }
++    if (most_things == 0) {
++        SDL_InvalidParamError("most_things");
++        return NULL;
++    }
++    return device->CreateRayScene(device->driverData, most_things);
++}
++
++RAYS_EXPORT bool SDL_BuildGPURayScene(SDL_GPUCommandBuffer *command_buffer, SDL_GPURayScene *scene, const SDL_GPURayThing *things, Uint32 count)
++{
++    CHECK_PARAM(command_buffer == NULL) {
++        return SDL_InvalidParamError("command_buffer");
++    }
++    CHECK_PARAM(scene == NULL) {
++        return SDL_InvalidParamError("scene");
++    }
++    return COMMAND_BUFFER_DEVICE->BuildRayScene(command_buffer, scene, things, count);
++}
++
++RAYS_EXPORT SDL_GPUBuffer *SDL_GetGPURaySceneBuffer(SDL_GPURayScene *scene)
++{
++    // Its first member, whatever the driver.
++    return scene ? *(SDL_GPUBuffer **)scene : NULL;
++}
++
++RAYS_EXPORT void SDL_ReleaseGPURayScene(SDL_GPUDevice *device, SDL_GPURayScene *scene)
++{
++    CHECK_DEVICE_MAGIC(device, );
++    if (scene) {
++        device->ReleaseRayScene(device->driverData, scene);
++    }
++}
+diff -ruN a/src/gpu/SDL_sysgpu.h b/src/gpu/SDL_sysgpu.h
+--- a/src/gpu/SDL_sysgpu.h	2026-12-31 09:07:44.091075379 +0530
++++ b/src/gpu/SDL_sysgpu.h	2026-12-31 09:07:44.206918708 +0530
+@@ -18,6 +18,7 @@
+      misrepresented as being the original software.
+   3. This notice may not be removed or altered from any source distribution.
+ */
++#include <SDL3/SDL_gpu_rays.h>
+ #include "../video/SDL_sysvideo.h"
+ #include "SDL_internal.h"
+ 
+@@ -1089,6 +1090,14 @@
+         SDL_GPUTextureFormat format,
+         SDL_GPUSampleCount desiredSampleCount);
+ 
++    // Shonit Engine: ray scenes. All NULL when the card or the driver cannot trace rays.
++    SDL_GPURayMesh *(*CreateRayMesh)(SDL_GPURenderer *driverData, Uint32 triangles, bool changes);
++    bool (*BuildRayMesh)(SDL_GPUCommandBuffer *commandBuffer, SDL_GPURayMesh *mesh, const float *corners);
++    void (*ReleaseRayMesh)(SDL_GPURenderer *driverData, SDL_GPURayMesh *mesh);
++    SDL_GPURayScene *(*CreateRayScene)(SDL_GPURenderer *driverData, Uint32 mostThings);
++    bool (*BuildRayScene)(SDL_GPUCommandBuffer *commandBuffer, SDL_GPURayScene *scene, const SDL_GPURayThing *things, Uint32 count);
++    void (*ReleaseRayScene)(SDL_GPURenderer *driverData, SDL_GPURayScene *scene);
++
+     // Opaque pointer for the Driver
+     SDL_GPURenderer *driverData;
+ 
+@@ -1192,6 +1201,19 @@
+     ASSIGN_DRIVER_FUNC(SupportsTextureFormat, name)         \
+     ASSIGN_DRIVER_FUNC(SupportsSampleCount, name)
+ 
++#define ASSIGN_RAY_DRIVER(name)                    \
++    ASSIGN_DRIVER_FUNC(CreateRayMesh, name)        \
++    ASSIGN_DRIVER_FUNC(BuildRayMesh, name)         \
++    ASSIGN_DRIVER_FUNC(ReleaseRayMesh, name)       \
++    ASSIGN_DRIVER_FUNC(CreateRayScene, name)       \
++    ASSIGN_DRIVER_FUNC(BuildRayScene, name)        \
++    ASSIGN_DRIVER_FUNC(ReleaseRayScene, name)
++
++// What buffers for ray tracing hold, beside the usages that games can ask for.
++#define SDL_GPU_BUFFERUSAGE_RAY_MESH  (1u << 28)
++#define SDL_GPU_BUFFERUSAGE_RAY_SCENE (1u << 29)
++#define SDL_GPU_BUFFERUSAGE_RAY_INPUT (1u << 30)
++
+ typedef struct SDL_GPUBootstrap
+ {
+     const char *name;
+diff -ruN a/src/gpu/d3d12/SDL_gpu_d3d12.c b/src/gpu/d3d12/SDL_gpu_d3d12.c
+--- a/src/gpu/d3d12/SDL_gpu_d3d12.c	2026-12-31 09:07:44.091795317 +0530
++++ b/src/gpu/d3d12/SDL_gpu_d3d12.c	2026-12-31 09:07:44.207250464 +0530
+@@ -169,6 +169,8 @@
+ static const IID D3D_IID_ID3D12CommandAllocator = { 0x6102dee4, 0xaf59, 0x4b09, { 0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24 } };
+ static const IID D3D_IID_ID3D12CommandList = { 0x7116d91c, 0xe7e4, 0x47ce, { 0xb8, 0xc6, 0xec, 0x81, 0x68, 0xf4, 0x37, 0xe5 } };
+ static const IID D3D_IID_ID3D12GraphicsCommandList = { 0x5b160d0f, 0xac1b, 0x4185, { 0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55 } };
++static const IID D3D_IID_ID3D12Device5 = { 0x8b4f173b, 0x2fea, 0x4b80, { 0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9, 0x5d } };
++static const IID D3D_IID_ID3D12GraphicsCommandList4 = { 0x8754318e, 0xd3a9, 0x4541, { 0x98, 0xcf, 0x64, 0x5b, 0x50, 0xdc, 0x48, 0x74 } };
+ static const IID D3D_IID_ID3D12Fence = { 0x0a753dcf, 0xc4d8, 0x4b91, { 0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76 } };
+ static const IID D3D_IID_ID3D12RootSignature = { 0xc54a6b66, 0x72df, 0x4ee8, { 0x8b, 0xe5, 0xa9, 0x46, 0xa1, 0x42, 0x92, 0x14 } };
+ static const IID D3D_IID_ID3D12CommandSignature = { 0xc36a797c, 0xec80, 0x4f0a, { 0x89, 0x85, 0xa7, 0xb2, 0x47, 0x50, 0x82, 0xd1 } };
+@@ -878,6 +880,9 @@
+     // Reference to the parent device
+     SDL_GPUDevice *sdlGPUDevice;
+ 
++    // Shonit Engine: set when the card can trace rays from any shader
++    ID3D12Device5 *rayDevice;
++
+ #if !(defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+     IDXGIDebug *dxgiDebug;
+     IDXGIFactory4 *factory;
+@@ -1709,6 +1714,10 @@
+         ID3D12InfoQueue_Release(renderer->debugInfoQueue);
+         renderer->debugInfoQueue = NULL;
+     }
++    if (renderer->rayDevice) {
++        ID3D12Device5_Release(renderer->rayDevice);
++        renderer->rayDevice = NULL;
++    }
+     if (renderer->device) {
+         ID3D12Device_Release(renderer->device);
+         renderer->device = NULL;
+@@ -3803,7 +3812,7 @@
+         return NULL;
+     }
+ 
+-    if (usageFlags & SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE) {
++    if (usageFlags & (SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_RAY_MESH | SDL_GPU_BUFFERUSAGE_RAY_SCENE)) {
+         resourceFlags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+     }
+ #if (defined(SDL_PLATFORM_XBOXONE) || defined(SDL_PLATFORM_XBOXSERIES))
+@@ -3820,6 +3829,10 @@
+         heapProperties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+         heapProperties.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+         heapFlags = D3D12_HEAP_FLAG_NONE;
++        // They are in this state for as long as they exist.
++        if (usageFlags & (SDL_GPU_BUFFERUSAGE_RAY_MESH | SDL_GPU_BUFFERUSAGE_RAY_SCENE)) {
++            initialState = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
++        }
+     } else if (type == D3D12_BUFFER_TYPE_UPLOAD) {
+         heapProperties.Type = D3D12_HEAP_TYPE_UPLOAD;
+         heapProperties.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+@@ -3930,6 +3943,26 @@
+             buffer->srvDescriptor.cpuHandle);
+     }
+ 
++    // The shader finds a scene through a view like that of any other buffer.
++    if (usageFlags & SDL_GPU_BUFFERUSAGE_RAY_SCENE) {
++        D3D12_INTERNAL_AssignStagingDescriptorHandle(
++            renderer,
++            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
++            &buffer->srvDescriptor);
++
++        SDL_zero(srvDesc);
++        srvDesc.Format = DXGI_FORMAT_UNKNOWN;
++        srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++        srvDesc.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
++        srvDesc.RaytracingAccelerationStructure.Location = ID3D12Resource_GetGPUVirtualAddress(handle);
++
++        ID3D12Device_CreateShaderResourceView(
++            renderer->device,
++            NULL,
++            &srvDesc,
++            buffer->srvDescriptor.cpuHandle);
++    }
++
+     // FIXME: we may not need a CBV since we use root descriptors
+     if (type == D3D12_BUFFER_TYPE_UNIFORM) {
+         D3D12_INTERNAL_AssignStagingDescriptorHandle(
+@@ -4382,6 +4415,269 @@
+     }
+ }
+ 
++// Shonit Engine: ray scenes (DXR 1.1)
++
++typedef struct D3D12RayMesh
++{
++    D3D12BufferContainer *result;
++    D3D12BufferContainer *scratch;
++    D3D12BufferContainer *input;
++    Uint32 triangles;
++    bool changes;
++    bool built;
++} D3D12RayMesh;
++
++typedef struct D3D12RayScene
++{
++    D3D12BufferContainer *result; // must come first, see SDL_GetGPURaySceneBuffer
++    D3D12BufferContainer *scratch;
++    D3D12BufferContainer *input;
++    Uint32 most;
++} D3D12RayScene;
++
++static void D3D12_INTERNAL_DescribeRayMesh(
++    Uint32 triangles,
++    bool changes,
++    D3D12_GPU_VIRTUAL_ADDRESS corners,
++    D3D12_RAYTRACING_GEOMETRY_DESC *geometry,
++    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *inputs)
++{
++    SDL_zerop(geometry);
++    geometry->Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
++    geometry->Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
++    geometry->Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
++    geometry->Triangles.VertexCount = triangles * 3;
++    geometry->Triangles.VertexBuffer.StartAddress = corners;
++    geometry->Triangles.VertexBuffer.StrideInBytes = 12;
++
++    SDL_zerop(inputs);
++    inputs->Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
++    inputs->Flags = changes ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
++    inputs->NumDescs = 1;
++    inputs->DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
++    inputs->pGeometryDescs = geometry;
++}
++
++static void D3D12_INTERNAL_DescribeRayScene(
++    Uint32 count,
++    D3D12_GPU_VIRTUAL_ADDRESS things,
++    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *inputs)
++{
++    SDL_zerop(inputs);
++    inputs->Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
++    inputs->Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
++    inputs->NumDescs = count;
++    inputs->DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
++    inputs->InstanceDescs = things;
++}
++
++static void D3D12_INTERNAL_DropRayBuffer(D3D12Renderer *renderer, D3D12BufferContainer **container)
++{
++    if (*container) {
++        D3D12_INTERNAL_ReleaseBufferContainer(renderer, *container);
++        *container = NULL;
++    }
++}
++
++// Makes the three buffers that each build needs.
++static bool D3D12_INTERNAL_CreateRayBuffers(
++    D3D12Renderer *renderer,
++    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *inputs,
++    SDL_GPUBufferUsageFlags usage,
++    Uint32 inputSize,
++    D3D12BufferContainer **result,
++    D3D12BufferContainer **scratch,
++    D3D12BufferContainer **input)
++{
++    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes;
++    SDL_zero(sizes);
++    ID3D12Device5_GetRaytracingAccelerationStructurePrebuildInfo(renderer->rayDevice, inputs, &sizes);
++    if (sizes.ResultDataMaxSizeInBytes == 0 || sizes.ResultDataMaxSizeInBytes > SDL_MAX_UINT32 || sizes.ScratchDataSizeInBytes > SDL_MAX_UINT32) {
++        SET_STRING_ERROR_AND_RETURN("Too much for ray tracing!", false);
++    }
++    *result = D3D12_INTERNAL_CreateBufferContainer(renderer, usage, (Uint32)sizes.ResultDataMaxSizeInBytes, D3D12_BUFFER_TYPE_GPU, NULL);
++    *scratch = D3D12_INTERNAL_CreateBufferContainer(renderer, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE, (Uint32)SDL_max(sizes.ScratchDataSizeInBytes, 256), D3D12_BUFFER_TYPE_GPU, NULL);
++    *input = D3D12_INTERNAL_CreateBufferContainer(renderer, SDL_GPU_BUFFERUSAGE_RAY_INPUT, inputSize, D3D12_BUFFER_TYPE_UPLOAD, NULL);
++    return *result && *scratch && *input;
++}
++
++// A buffer that nothing on the card is using, kept until this command buffer is done.
++static D3D12Buffer *D3D12_INTERNAL_TakeRayBuffer(D3D12CommandBuffer *commandBuffer, D3D12BufferContainer *container)
++{
++    if (SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
++        D3D12_INTERNAL_CycleActiveBuffer(commandBuffer->renderer, container);
++    }
++    // Without memory for another one, the old one stays in place.
++    if (SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
++        return NULL;
++    }
++    D3D12_INTERNAL_TrackBuffer(commandBuffer, container->activeBuffer);
++    return container->activeBuffer;
++}
++
++static bool D3D12_INTERNAL_BuildRays(
++    D3D12CommandBuffer *commandBuffer,
++    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS *inputs,
++    D3D12Buffer *result,
++    D3D12Buffer *scratch)
++{
++    ID3D12GraphicsCommandList4 *list = NULL;
++    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc;
++    HRESULT res = ID3D12GraphicsCommandList_QueryInterface(
++        commandBuffer->graphicsCommandList,
++        D3D_GUID(D3D_IID_ID3D12GraphicsCommandList4),
++        (void **)&list);
++    if (FAILED(res)) {
++        D3D12_INTERNAL_SetError(commandBuffer->renderer, "No ray tracing commands", res);
++        return false;
++    }
++    SDL_zero(desc);
++    desc.Inputs = *inputs;
++    desc.DestAccelerationStructureData = result->virtualAddress;
++    desc.ScratchAccelerationStructureData = scratch->virtualAddress;
++    ID3D12GraphicsCommandList4_BuildRaytracingAccelerationStructure(list, &desc, 0, NULL);
++    ID3D12GraphicsCommandList4_Release(list);
++    return true;
++}
++
++// Everything built so far is finished before anything after this starts.
++static void D3D12_INTERNAL_WaitForRays(D3D12CommandBuffer *commandBuffer)
++{
++    D3D12_RESOURCE_BARRIER barrier;
++    SDL_zero(barrier);
++    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
++    ID3D12GraphicsCommandList_ResourceBarrier(commandBuffer->graphicsCommandList, 1, &barrier);
++}
++
++static void D3D12_ReleaseRayMesh(SDL_GPURenderer *driverData, SDL_GPURayMesh *mesh)
++{
++    D3D12RayMesh *rayMesh = (D3D12RayMesh *)mesh;
++    D3D12_INTERNAL_DropRayBuffer((D3D12Renderer *)driverData, &rayMesh->result);
++    D3D12_INTERNAL_DropRayBuffer((D3D12Renderer *)driverData, &rayMesh->scratch);
++    D3D12_INTERNAL_DropRayBuffer((D3D12Renderer *)driverData, &rayMesh->input);
++    SDL_free(rayMesh);
++}
++
++static SDL_GPURayMesh *D3D12_CreateRayMesh(SDL_GPURenderer *driverData, Uint32 triangles, bool changes)
++{
++    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
++    D3D12_RAYTRACING_GEOMETRY_DESC geometry;
++    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs;
++    if (triangles > SDL_MAX_UINT32 / 36) {
++        SET_STRING_ERROR_AND_RETURN("Too many triangles!", NULL);
++    }
++    D3D12RayMesh *mesh = (D3D12RayMesh *)SDL_calloc(1, sizeof(D3D12RayMesh));
++    if (!mesh) {
++        return NULL;
++    }
++    mesh->triangles = triangles;
++    mesh->changes = changes;
++    D3D12_INTERNAL_DescribeRayMesh(triangles, changes, 0, &geometry, &inputs);
++    if (!D3D12_INTERNAL_CreateRayBuffers(renderer, &inputs, SDL_GPU_BUFFERUSAGE_RAY_MESH, triangles * 36, &mesh->result, &mesh->scratch, &mesh->input)) {
++        D3D12_ReleaseRayMesh(driverData, (SDL_GPURayMesh *)mesh);
++        return NULL;
++    }
++    return (SDL_GPURayMesh *)mesh;
++}
++
++static bool D3D12_BuildRayMesh(SDL_GPUCommandBuffer *commandBuffer, SDL_GPURayMesh *mesh, const float *corners)
++{
++    D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
++    D3D12RayMesh *rayMesh = (D3D12RayMesh *)mesh;
++    D3D12_RAYTRACING_GEOMETRY_DESC geometry;
++    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs;
++    if (rayMesh->built && !rayMesh->changes) {
++        return SDL_SetError("This ray mesh does not change");
++    }
++    D3D12Buffer *result = D3D12_INTERNAL_TakeRayBuffer(d3d12CommandBuffer, rayMesh->result);
++    D3D12Buffer *scratch = D3D12_INTERNAL_TakeRayBuffer(d3d12CommandBuffer, rayMesh->scratch);
++    D3D12Buffer *input = D3D12_INTERNAL_TakeRayBuffer(d3d12CommandBuffer, rayMesh->input);
++    if (!result || !scratch || !input) {
++        return false;
++    }
++    SDL_memcpy(input->mapPointer, corners, (size_t)rayMesh->triangles * 36);
++    D3D12_INTERNAL_DescribeRayMesh(rayMesh->triangles, rayMesh->changes, ID3D12Resource_GetGPUVirtualAddress(input->handle), &geometry, &inputs);
++    if (!D3D12_INTERNAL_BuildRays(d3d12CommandBuffer, &inputs, result, scratch)) {
++        return false;
++    }
++    rayMesh->built = true;
++    if (!rayMesh->changes) {
++        // They go once the card has finished with them.
++        D3D12_INTERNAL_DropRayBuffer(d3d12CommandBuffer->renderer, &rayMesh->scratch);
++        D3D12_INTERNAL_DropRayBuffer(d3d12CommandBuffer->renderer, &rayMesh->input);
++    }
++    return true;
++}
++
++static void D3D12_ReleaseRayScene(SDL_GPURenderer *driverData, SDL_GPURayScene *scene)
++{
++    D3D12RayScene *rayScene = (D3D12RayScene *)scene;
++    D3D12_INTERNAL_DropRayBuffer((D3D12Renderer *)driverData, &rayScene->result);
++    D3D12_INTERNAL_DropRayBuffer((D3D12Renderer *)driverData, &rayScene->scratch);
++    D3D12_INTERNAL_DropRayBuffer((D3D12Renderer *)driverData, &rayScene->input);
++    SDL_free(rayScene);
++}
++
++static SDL_GPURayScene *D3D12_CreateRayScene(SDL_GPURenderer *driverData, Uint32 mostThings)
++{
++    D3D12Renderer *renderer = (D3D12Renderer *)driverData;
++    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs;
++    if (mostThings > SDL_MAX_UINT32 / sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) {
++        SET_STRING_ERROR_AND_RETURN("Too many things!", NULL);
++    }
++    D3D12RayScene *scene = (D3D12RayScene *)SDL_calloc(1, sizeof(D3D12RayScene));
++    if (!scene) {
++        return NULL;
++    }
++    scene->most = mostThings;
++    D3D12_INTERNAL_DescribeRayScene(mostThings, 0, &inputs);
++    if (!D3D12_INTERNAL_CreateRayBuffers(renderer, &inputs, SDL_GPU_BUFFERUSAGE_RAY_SCENE, mostThings * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), &scene->result, &scene->scratch, &scene->input)) {
++        D3D12_ReleaseRayScene(driverData, (SDL_GPURayScene *)scene);
++        return NULL;
++    }
++    return (SDL_GPURayScene *)scene;
++}
++
++static bool D3D12_BuildRayScene(SDL_GPUCommandBuffer *commandBuffer, SDL_GPURayScene *scene, const SDL_GPURayThing *things, Uint32 count)
++{
++    D3D12CommandBuffer *d3d12CommandBuffer = (D3D12CommandBuffer *)commandBuffer;
++    D3D12RayScene *rayScene = (D3D12RayScene *)scene;
++    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs;
++    if (count > rayScene->most) {
++        return SDL_SetError("Too many things for this ray scene");
++    }
++    D3D12Buffer *result = D3D12_INTERNAL_TakeRayBuffer(d3d12CommandBuffer, rayScene->result);
++    D3D12Buffer *scratch = D3D12_INTERNAL_TakeRayBuffer(d3d12CommandBuffer, rayScene->scratch);
++    D3D12Buffer *input = D3D12_INTERNAL_TakeRayBuffer(d3d12CommandBuffer, rayScene->input);
++    if (!result || !scratch || !input) {
++        return false;
++    }
++    D3D12_RAYTRACING_INSTANCE_DESC *to = (D3D12_RAYTRACING_INSTANCE_DESC *)input->mapPointer;
++    for (Uint32 i = 0; i < count; i += 1) {
++        D3D12RayMesh *mesh = (D3D12RayMesh *)things[i].mesh;
++        D3D12_RAYTRACING_INSTANCE_DESC desc;
++        if (!mesh->built) {
++            return SDL_SetError("A ray mesh was not built");
++        }
++        D3D12_INTERNAL_TrackBuffer(d3d12CommandBuffer, mesh->result->activeBuffer);
++        SDL_zero(desc);
++        SDL_memcpy(desc.Transform, things[i].rows, sizeof(desc.Transform));
++        desc.InstanceID = things[i].number;
++        desc.InstanceMask = 0xFF;
++        desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
++        desc.AccelerationStructure = mesh->result->activeBuffer->virtualAddress;
++        // The card reads this memory directly, so it is only ever written, and in order.
++        SDL_memcpy(&to[i], &desc, sizeof(desc));
++    }
++    D3D12_INTERNAL_DescribeRayScene(count, ID3D12Resource_GetGPUVirtualAddress(input->handle), &inputs);
++    D3D12_INTERNAL_WaitForRays(d3d12CommandBuffer);
++    if (!D3D12_INTERNAL_BuildRays(d3d12CommandBuffer, &inputs, result, scratch)) {
++        return false;
++    }
++    D3D12_INTERNAL_WaitForRays(d3d12CommandBuffer);
++    return true;
++}
++
+ static D3D12Buffer *D3D12_INTERNAL_PrepareBufferForWrite(
+     D3D12CommandBuffer *commandBuffer,
+     D3D12BufferContainer *container,
+@@ -9660,6 +9956,20 @@
+     }
+ 
+     ASSIGN_DRIVER(D3D12)
++
++    // Shonit Engine: rays need DXR 1.1 and shader model 6.5
++    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5;
++    SDL_zero(options5);
++    shaderModel.HighestShaderModel = D3D_SHADER_MODEL_6_5;
++    if (SUCCEEDED(ID3D12Device_CheckFeatureSupport(renderer->device, D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))) &&
++        options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1 &&
++        SUCCEEDED(ID3D12Device_CheckFeatureSupport(renderer->device, D3D12_FEATURE_SHADER_MODEL, &shaderModel, sizeof(shaderModel))) &&
++        shaderModel.HighestShaderModel >= D3D_SHADER_MODEL_6_5 &&
++        SUCCEEDED(ID3D12Device_QueryInterface(renderer->device, D3D_GUID(D3D_IID_ID3D12Device5), (void **)&renderer->rayDevice))) {
++        ASSIGN_RAY_DRIVER(D3D12)
++    }
++    SDL_LogInfo(SDL_LOG_CATEGORY_GPU, "D3D12: ray tracing tier %d, shader model 0x%x, ray scenes %s", (int)options5.RaytracingTier, (unsigned)shaderModel.HighestShaderModel, renderer->rayDevice ? "yes" : "no");
++
+     result->driverData = (SDL_GPURenderer *)renderer;
+     result->shader_formats = shaderFormats;
+     result->debug_mode = debugMode;
+diff -ruN a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c	2026-12-31 09:07:44.093573832 +0530
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c	2026-12-31 09:07:44.209823248 +0530
+@@ -534,6 +534,8 @@
+     bool transitioned;
+     bool markedForDestroy; // so that defrag doesn't double-free
+     VulkanUniformBuffer *uniformBufferForDefrag;
++
++    VkAccelerationStructureKHR rays; // Shonit Engine: what is in it when it holds a ray mesh or scene
+ };
+ 
+ struct VulkanBufferContainer
+@@ -573,6 +575,7 @@
+     Uint32 numStorageTextures;
+     Uint32 numStorageBuffers;
+     Uint32 numUniformBuffers;
++    bool rayScene; // Shonit Engine: the last storage buffer is a ray scene
+     SDL_AtomicInt referenceCount;
+ } VulkanShader;
+ 
+@@ -767,6 +770,7 @@
+     Uint32 writeStorageTextureCount;
+     // Category 3: uniform buffers
+     Uint32 uniformBufferCount;
++    Uint32 rayScene;
+ } DescriptorSetLayoutHashTableKey;
+ 
+ typedef uint32_t DescriptorSetLayoutID;
+@@ -785,6 +789,7 @@
+     Uint32 writeStorageTextureCount;
+     // Category 3: uniform buffers
+     Uint32 uniformBufferCount;
++    Uint32 rayScene;
+ } DescriptorSetLayout;
+ 
+ typedef struct GraphicsPipelineResourceLayoutHashTableKey
+@@ -798,6 +803,7 @@
+     Uint32 fragmentStorageTextureCount;
+     Uint32 fragmentStorageBufferCount;
+     Uint32 fragmentUniformBufferCount;
++    Uint32 rayScene;
+ } GraphicsPipelineResourceLayoutHashTableKey;
+ 
+ typedef struct VulkanGraphicsPipelineResourceLayout
+@@ -822,6 +828,7 @@
+     Uint32 fragmentStorageTextureCount;
+     Uint32 fragmentStorageBufferCount;
+     Uint32 fragmentUniformBufferCount;
++    Uint32 rayScene;
+ } VulkanGraphicsPipelineResourceLayout;
+ 
+ typedef struct VulkanGraphicsPipeline
+@@ -1015,6 +1022,7 @@
+     VkSampler fragmentSamplerBindings[MAX_TEXTURE_SAMPLERS_PER_STAGE];
+     VkImageView fragmentStorageTextureViewBindings[MAX_STORAGE_TEXTURES_PER_STAGE];
+     VkBuffer fragmentStorageBufferBindings[MAX_STORAGE_BUFFERS_PER_STAGE];
++    VkAccelerationStructureKHR fragmentRays[MAX_STORAGE_BUFFERS_PER_STAGE];
+ 
+     VkImageView computeSamplerTextureViewBindings[MAX_TEXTURE_SAMPLERS_PER_STAGE];
+     VkSampler computeSamplerBindings[MAX_TEXTURE_SAMPLERS_PER_STAGE];
+@@ -1139,6 +1147,7 @@
+     bool supportsPortabilityEnumeration;
+     bool supportsFillModeNonSolid;
+     bool supportsMultiDrawIndirect;
++    bool supportsRays;
+ 
+     VulkanMemoryAllocator *memoryAllocator;
+     VkPhysicalDeviceMemoryProperties memoryProperties;
+@@ -1839,6 +1848,14 @@
+     allocator->allocations[allocator->allocationCount - 1] = allocation;
+ 
+     allocInfo.pNext = NULL;
++    // Ray tracing finds buffers by their address.
++    VkMemoryAllocateFlagsInfo allocFlags;
++    SDL_zero(allocFlags);
++    allocFlags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
++    allocFlags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
++    if (renderer->supportsRays) {
++        allocInfo.pNext = &allocFlags;
++    }
+     allocation->availableForAllocation = 1;
+ 
+     allocation->usedRegions = SDL_malloc(sizeof(VulkanMemoryUsedRegion *));
+@@ -3170,6 +3187,13 @@
+     VulkanRenderer *renderer,
+     VulkanBuffer *buffer)
+ {
++    if (buffer->rays != VK_NULL_HANDLE) {
++        renderer->vkDestroyAccelerationStructureKHR(
++            renderer->logicalDevice,
++            buffer->rays,
++            NULL);
++    }
++
+     renderer->vkDestroyBuffer(
+         renderer->logicalDevice,
+         buffer->buffer,
+@@ -3772,6 +3796,9 @@
+         descriptorPoolSizes[i].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+         descriptorPoolSizes[i].descriptorCount = DESCRIPTOR_POOL_SIZE;
+     }
++    if (descriptorSetLayout->rayScene) {
++        descriptorPoolSizes[descriptorSetLayout->samplerCount + descriptorSetLayout->storageTextureCount + descriptorSetLayout->storageBufferCount - 1].type = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
++    }
+ 
+     // Category 2
+     for (Uint32 i = 0; i < descriptorSetLayout->writeStorageTextureCount; i += 1) {
+@@ -3848,10 +3875,12 @@
+     Uint32 writeStorageTextureCount,
+     Uint32 writeStorageBufferCount,
+     // Category 3: uniform buffers
+-    Uint32 uniformBufferCount)
++    Uint32 uniformBufferCount,
++    bool rayScene)
+ {
+     DescriptorSetLayoutHashTableKey key;
+     SDL_zero(key);
++    key.rayScene = rayScene;
+     DescriptorSetLayout *layout = NULL;
+ 
+     key.shaderStage = shaderStage;
+@@ -3909,6 +3938,9 @@
+         descriptorSetLayoutBindings[i].stageFlags = shaderStage;
+         descriptorSetLayoutBindings[i].pImmutableSamplers = NULL;
+     }
++    if (rayScene) {
++        descriptorSetLayoutBindings[samplerCount + storageTextureCount + storageBufferCount - 1].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
++    }
+ 
+     // Category 2
+     for (Uint32 i = 0; i < writeStorageTextureCount; i += 1) {
+@@ -3965,6 +3997,7 @@
+     layout->writeStorageBufferCount = writeStorageBufferCount;
+     layout->writeStorageTextureCount = writeStorageTextureCount;
+     layout->uniformBufferCount = uniformBufferCount;
++    layout->rayScene = rayScene;
+ 
+     layout->ID = SDL_AtomicIncRef(&renderer->layoutResourceID);
+ 
+@@ -3997,6 +4030,7 @@
+     key.fragmentStorageTextureCount = fragmentShader->numStorageTextures;
+     key.fragmentStorageBufferCount = fragmentShader->numStorageBuffers;
+     key.fragmentUniformBufferCount = fragmentShader->numUniformBuffers;
++    key.rayScene = fragmentShader->rayScene;
+ 
+     SDL_LockMutex(renderer->graphicsPipelineLayoutFetchLock);
+ 
+@@ -4022,7 +4056,8 @@
+         vertexShader->numStorageBuffers,
+         0,
+         0,
+-        0);
++        0,
++        false);
+ 
+     pipelineResourceLayout->descriptorSetLayouts[1] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         renderer,
+@@ -4032,7 +4067,8 @@
+         0,
+         0,
+         0,
+-        vertexShader->numUniformBuffers);
++        vertexShader->numUniformBuffers,
++        false);
+ 
+     pipelineResourceLayout->descriptorSetLayouts[2] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         renderer,
+@@ -4042,7 +4078,8 @@
+         fragmentShader->numStorageBuffers,
+         0,
+         0,
+-        0);
++        0,
++        fragmentShader->rayScene);
+ 
+     pipelineResourceLayout->descriptorSetLayouts[3] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         renderer,
+@@ -4052,7 +4089,8 @@
+         0,
+         0,
+         0,
+-        fragmentShader->numUniformBuffers);
++        fragmentShader->numUniformBuffers,
++        false);
+ 
+     descriptorSetLayouts[0] = pipelineResourceLayout->descriptorSetLayouts[0]->descriptorSetLayout;
+     descriptorSetLayouts[1] = pipelineResourceLayout->descriptorSetLayouts[1]->descriptorSetLayout;
+@@ -4068,6 +4106,7 @@
+     pipelineResourceLayout->fragmentStorageTextureCount = fragmentShader->numStorageTextures;
+     pipelineResourceLayout->fragmentStorageBufferCount = fragmentShader->numStorageBuffers;
+     pipelineResourceLayout->fragmentUniformBufferCount = fragmentShader->numUniformBuffers;
++    pipelineResourceLayout->rayScene = fragmentShader->rayScene;
+ 
+     // Create the pipeline layout
+ 
+@@ -4142,7 +4181,8 @@
+         createinfo->num_readonly_storage_buffers,
+         0,
+         0,
+-        0);
++        0,
++        false);
+ 
+     pipelineResourceLayout->descriptorSetLayouts[1] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         renderer,
+@@ -4152,7 +4192,8 @@
+         0,
+         createinfo->num_readwrite_storage_textures,
+         createinfo->num_readwrite_storage_buffers,
+-        0);
++        0,
++        false);
+ 
+     pipelineResourceLayout->descriptorSetLayouts[2] = VULKAN_INTERNAL_FetchDescriptorSetLayout(
+         renderer,
+@@ -4162,7 +4203,8 @@
+         0,
+         0,
+         0,
+-        createinfo->num_uniform_buffers);
++        createinfo->num_uniform_buffers,
++        false);
+ 
+     descriptorSetLayouts[0] = pipelineResourceLayout->descriptorSetLayouts[0]->descriptorSetLayout;
+     descriptorSetLayouts[1] = pipelineResourceLayout->descriptorSetLayouts[1]->descriptorSetLayout;
+@@ -4243,6 +4285,14 @@
+         vulkanUsageFlags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+     }
+ 
++    if (usageFlags & (SDL_GPU_BUFFERUSAGE_RAY_MESH | SDL_GPU_BUFFERUSAGE_RAY_SCENE)) {
++        vulkanUsageFlags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
++    }
++
++    if (usageFlags & SDL_GPU_BUFFERUSAGE_RAY_INPUT) {
++        vulkanUsageFlags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
++    }
++
+     if (type == VULKAN_BUFFER_TYPE_UNIFORM) {
+         vulkanUsageFlags |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+     } else {
+@@ -4300,6 +4350,21 @@
+ 
+     buffer->usedRegion->vulkanBuffer = buffer; // lol
+ 
++    if (usageFlags & (SDL_GPU_BUFFERUSAGE_RAY_MESH | SDL_GPU_BUFFERUSAGE_RAY_SCENE)) {
++        VkAccelerationStructureCreateInfoKHR raysInfo;
++        SDL_zero(raysInfo);
++        raysInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
++        raysInfo.buffer = buffer->buffer;
++        raysInfo.size = size;
++        raysInfo.type = (usageFlags & SDL_GPU_BUFFERUSAGE_RAY_SCENE) ? VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR : VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
++        vulkanResult = renderer->vkCreateAccelerationStructureKHR(renderer->logicalDevice, &raysInfo, NULL, &buffer->rays);
++        if (vulkanResult != VK_SUCCESS) {
++            buffer->rays = VK_NULL_HANDLE;
++            VULKAN_INTERNAL_DestroyBuffer(renderer, buffer);
++            CHECK_VULKAN_ERROR_AND_RETURN(vulkanResult, vkCreateAccelerationStructureKHR, NULL);
++        }
++    }
++
+     SDL_SetAtomicInt(&buffer->referenceCount, 0);
+ 
+     if (renderer->debugMode && renderer->supportsDebugUtils && debugName != NULL) {
+@@ -5178,6 +5243,7 @@
+     Uint32 bufferInfoCount = 0;
+     Uint32 imageInfoCount = 0;
+     Uint32 dynamicOffsetCount = 0;
++    VkWriteDescriptorSetAccelerationStructureKHR raysWrite;
+ 
+     if (
+         !commandBuffer->needVertexBufferBind &&
+@@ -5396,6 +5462,16 @@
+ 
+             currentWriteDescriptorSet->pBufferInfo = &bufferInfos[bufferInfoCount];
+ 
++            if (resourceLayout->rayScene && i == resourceLayout->fragmentStorageBufferCount - 1) {
++                SDL_zero(raysWrite);
++                raysWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
++                raysWrite.accelerationStructureCount = 1;
++                raysWrite.pAccelerationStructures = &commandBuffer->fragmentRays[i];
++                currentWriteDescriptorSet->pNext = &raysWrite;
++                currentWriteDescriptorSet->descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
++                currentWriteDescriptorSet->pBufferInfo = NULL;
++            }
++
+             writeCount += 1;
+             bufferInfoCount += 1;
+         }
+@@ -6888,6 +6964,7 @@
+     vulkanShader->numStorageTextures = createinfo->num_storage_textures;
+     vulkanShader->numStorageBuffers = createinfo->num_storage_buffers;
+     vulkanShader->numUniformBuffers = createinfo->num_uniform_buffers;
++    vulkanShader->rayScene = createinfo->num_storage_buffers > 0 && SDL_GetNumberProperty(createinfo->props, SDL_PROP_GPU_SHADER_CREATE_RAY_SCENE_NUMBER, 0) > 0;
+ 
+     SDL_SetAtomicInt(&vulkanShader->referenceCount, 0);
+ 
+@@ -7152,6 +7229,281 @@
+     SDL_UnlockMutex(renderer->disposeLock);
+ }
+ 
++// Shonit Engine: ray scenes
++
++typedef struct VulkanRayMesh
++{
++    VulkanBufferContainer *result;
++    VulkanBufferContainer *scratch;
++    VulkanBufferContainer *input;
++    Uint32 triangles;
++    bool changes;
++    bool built;
++} VulkanRayMesh;
++
++typedef struct VulkanRayScene
++{
++    VulkanBufferContainer *result; // must come first, see SDL_GetGPURaySceneBuffer
++    VulkanBufferContainer *scratch;
++    VulkanBufferContainer *input;
++    Uint32 most;
++} VulkanRayScene;
++
++// Drivers may ask for scratch memory on such a boundary.
++#define RAY_SCRATCH_ALIGNMENT 256
++
++static VkDeviceAddress VULKAN_INTERNAL_RayAddress(VulkanRenderer *renderer, VulkanBuffer *buffer)
++{
++    VkBufferDeviceAddressInfo info;
++    SDL_zero(info);
++    info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
++    info.buffer = buffer->buffer;
++    return renderer->vkGetBufferDeviceAddress(renderer->logicalDevice, &info);
++}
++
++static void VULKAN_INTERNAL_DescribeRays(
++    VkAccelerationStructureTypeKHR type,
++    bool changes,
++    VkDeviceAddress input,
++    VkAccelerationStructureGeometryKHR *geometry,
++    VkAccelerationStructureBuildGeometryInfoKHR *info)
++{
++    SDL_zerop(geometry);
++    geometry->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
++    geometry->flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
++    if (type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR) {
++        geometry->geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
++        geometry->geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
++        geometry->geometry.instances.data.deviceAddress = input;
++    } else {
++        geometry->geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
++        geometry->geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
++        geometry->geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
++        geometry->geometry.triangles.vertexData.deviceAddress = input;
++        geometry->geometry.triangles.vertexStride = 12;
++        geometry->geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
++    }
++
++    SDL_zerop(info);
++    info->sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
++    info->type = type;
++    info->flags = changes ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
++    info->mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
++    info->geometryCount = 1;
++    info->pGeometries = geometry;
++}
++
++static void VULKAN_INTERNAL_DropRayBuffer(VulkanRenderer *renderer, VulkanBufferContainer **container)
++{
++    if (*container) {
++        VULKAN_INTERNAL_ReleaseBufferContainer(renderer, *container);
++        *container = NULL;
++    }
++}
++
++static bool VULKAN_INTERNAL_CreateRayBuffers(
++    VulkanRenderer *renderer,
++    const VkAccelerationStructureBuildGeometryInfoKHR *info,
++    Uint32 count,
++    SDL_GPUBufferUsageFlags usage,
++    Uint32 inputSize,
++    VulkanBufferContainer **result,
++    VulkanBufferContainer **scratch,
++    VulkanBufferContainer **input)
++{
++    VkAccelerationStructureBuildSizesInfoKHR sizes;
++    SDL_zero(sizes);
++    sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
++    renderer->vkGetAccelerationStructureBuildSizesKHR(renderer->logicalDevice, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, info, &count, &sizes);
++    // Each has its memory to itself, as they cannot be moved.
++    *result = VULKAN_INTERNAL_CreateBufferContainer(renderer, sizes.accelerationStructureSize, usage, VULKAN_BUFFER_TYPE_GPU, true, NULL);
++    *scratch = VULKAN_INTERNAL_CreateBufferContainer(renderer, sizes.buildScratchSize + RAY_SCRATCH_ALIGNMENT, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE | SDL_GPU_BUFFERUSAGE_RAY_INPUT, VULKAN_BUFFER_TYPE_GPU, true, NULL);
++    *input = VULKAN_INTERNAL_CreateBufferContainer(renderer, inputSize, SDL_GPU_BUFFERUSAGE_RAY_INPUT, VULKAN_BUFFER_TYPE_TRANSFER, true, NULL);
++    return *result && *scratch && *input;
++}
++
++// A buffer that nothing on the card is using, kept until this command buffer is done.
++static VulkanBuffer *VULKAN_INTERNAL_TakeRayBuffer(VulkanCommandBuffer *commandBuffer, VulkanBufferContainer *container)
++{
++    if (SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
++        VULKAN_INTERNAL_CycleActiveBuffer(commandBuffer->renderer, container);
++    }
++    if (SDL_GetAtomicInt(&container->activeBuffer->referenceCount) > 0) {
++        return NULL;
++    }
++    VULKAN_INTERNAL_TrackBuffer(commandBuffer, container->activeBuffer);
++    return container->activeBuffer;
++}
++
++static void VULKAN_INTERNAL_BuildRays(
++    VulkanCommandBuffer *commandBuffer,
++    VkAccelerationStructureBuildGeometryInfoKHR *info,
++    Uint32 count,
++    VulkanBuffer *result,
++    VulkanBuffer *scratch)
++{
++    VulkanRenderer *renderer = commandBuffer->renderer;
++    VkAccelerationStructureBuildRangeInfoKHR range;
++    const VkAccelerationStructureBuildRangeInfoKHR *ranges = &range;
++    SDL_zero(range);
++    range.primitiveCount = count;
++    info->dstAccelerationStructure = result->rays;
++    info->scratchData.deviceAddress = (VULKAN_INTERNAL_RayAddress(renderer, scratch) + RAY_SCRATCH_ALIGNMENT - 1) & ~(VkDeviceAddress)(RAY_SCRATCH_ALIGNMENT - 1);
++    renderer->vkCmdBuildAccelerationStructuresKHR(commandBuffer->commandBuffer, 1, info, &ranges);
++}
++
++// Everything built so far is finished before anything after this uses it.
++static void VULKAN_INTERNAL_WaitForRays(VulkanCommandBuffer *commandBuffer)
++{
++    VkMemoryBarrier barrier;
++    SDL_zero(barrier);
++    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
++    barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
++    barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
++    commandBuffer->renderer->vkCmdPipelineBarrier(
++        commandBuffer->commandBuffer,
++        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
++        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++        0,
++        1, &barrier,
++        0, NULL,
++        0, NULL);
++}
++
++static void VULKAN_ReleaseRayMesh(SDL_GPURenderer *driverData, SDL_GPURayMesh *mesh)
++{
++    VulkanRayMesh *rayMesh = (VulkanRayMesh *)mesh;
++    VULKAN_INTERNAL_DropRayBuffer((VulkanRenderer *)driverData, &rayMesh->result);
++    VULKAN_INTERNAL_DropRayBuffer((VulkanRenderer *)driverData, &rayMesh->scratch);
++    VULKAN_INTERNAL_DropRayBuffer((VulkanRenderer *)driverData, &rayMesh->input);
++    SDL_free(rayMesh);
++}
++
++static SDL_GPURayMesh *VULKAN_CreateRayMesh(SDL_GPURenderer *driverData, Uint32 triangles, bool changes)
++{
++    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
++    VkAccelerationStructureGeometryKHR geometry;
++    VkAccelerationStructureBuildGeometryInfoKHR info;
++    if (triangles > SDL_MAX_UINT32 / 36) {
++        SET_STRING_ERROR_AND_RETURN("Too many triangles!", NULL);
++    }
++    VulkanRayMesh *mesh = SDL_calloc(1, sizeof(VulkanRayMesh));
++    if (!mesh) {
++        return NULL;
++    }
++    mesh->triangles = triangles;
++    mesh->changes = changes;
++    VULKAN_INTERNAL_DescribeRays(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, changes, 0, &geometry, &info);
++    geometry.geometry.triangles.maxVertex = triangles * 3 - 1;
++    if (!VULKAN_INTERNAL_CreateRayBuffers(renderer, &info, triangles, SDL_GPU_BUFFERUSAGE_RAY_MESH, triangles * 36, &mesh->result, &mesh->scratch, &mesh->input)) {
++        VULKAN_ReleaseRayMesh(driverData, (SDL_GPURayMesh *)mesh);
++        return NULL;
++    }
++    return (SDL_GPURayMesh *)mesh;
++}
++
++static bool VULKAN_BuildRayMesh(SDL_GPUCommandBuffer *commandBuffer, SDL_GPURayMesh *mesh, const float *corners)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
++    VulkanRayMesh *rayMesh = (VulkanRayMesh *)mesh;
++    VkAccelerationStructureGeometryKHR geometry;
++    VkAccelerationStructureBuildGeometryInfoKHR info;
++    if (rayMesh->built && !rayMesh->changes) {
++        return SDL_SetError("This ray mesh does not change");
++    }
++    VulkanBuffer *result = VULKAN_INTERNAL_TakeRayBuffer(vulkanCommandBuffer, rayMesh->result);
++    VulkanBuffer *scratch = VULKAN_INTERNAL_TakeRayBuffer(vulkanCommandBuffer, rayMesh->scratch);
++    VulkanBuffer *input = VULKAN_INTERNAL_TakeRayBuffer(vulkanCommandBuffer, rayMesh->input);
++    if (!result || !scratch || !input) {
++        return false;
++    }
++    SDL_memcpy(input->usedRegion->allocation->mapPointer + input->usedRegion->resourceOffset, corners, (size_t)rayMesh->triangles * 36);
++    VULKAN_INTERNAL_DescribeRays(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, rayMesh->changes, VULKAN_INTERNAL_RayAddress(renderer, input), &geometry, &info);
++    geometry.geometry.triangles.maxVertex = rayMesh->triangles * 3 - 1;
++    VULKAN_INTERNAL_BuildRays(vulkanCommandBuffer, &info, rayMesh->triangles, result, scratch);
++    rayMesh->built = true;
++    if (!rayMesh->changes) {
++        // They go once the card has finished with them.
++        VULKAN_INTERNAL_DropRayBuffer(renderer, &rayMesh->scratch);
++        VULKAN_INTERNAL_DropRayBuffer(renderer, &rayMesh->input);
++    }
++    return true;
++}
++
++static void VULKAN_ReleaseRayScene(SDL_GPURenderer *driverData, SDL_GPURayScene *scene)
++{
++    VulkanRayScene *rayScene = (VulkanRayScene *)scene;
++    VULKAN_INTERNAL_DropRayBuffer((VulkanRenderer *)driverData, &rayScene->result);
++    VULKAN_INTERNAL_DropRayBuffer((VulkanRenderer *)driverData, &rayScene->scratch);
++    VULKAN_INTERNAL_DropRayBuffer((VulkanRenderer *)driverData, &rayScene->input);
++    SDL_free(rayScene);
++}
++
++static SDL_GPURayScene *VULKAN_CreateRayScene(SDL_GPURenderer *driverData, Uint32 mostThings)
++{
++    VulkanRenderer *renderer = (VulkanRenderer *)driverData;
++    VkAccelerationStructureGeometryKHR geometry;
++    VkAccelerationStructureBuildGeometryInfoKHR info;
++    if (mostThings > SDL_MAX_UINT32 / sizeof(VkAccelerationStructureInstanceKHR)) {
++        SET_STRING_ERROR_AND_RETURN("Too many things!", NULL);
++    }
++    VulkanRayScene *scene = SDL_calloc(1, sizeof(VulkanRayScene));
++    if (!scene) {
++        return NULL;
++    }
++    scene->most = mostThings;
++    VULKAN_INTERNAL_DescribeRays(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, false, 0, &geometry, &info);
++    if (!VULKAN_INTERNAL_CreateRayBuffers(renderer, &info, mostThings, SDL_GPU_BUFFERUSAGE_RAY_SCENE, mostThings * sizeof(VkAccelerationStructureInstanceKHR), &scene->result, &scene->scratch, &scene->input)) {
++        VULKAN_ReleaseRayScene(driverData, (SDL_GPURayScene *)scene);
++        return NULL;
++    }
++    return (SDL_GPURayScene *)scene;
++}
++
++static bool VULKAN_BuildRayScene(SDL_GPUCommandBuffer *commandBuffer, SDL_GPURayScene *scene, const SDL_GPURayThing *things, Uint32 count)
++{
++    VulkanCommandBuffer *vulkanCommandBuffer = (VulkanCommandBuffer *)commandBuffer;
++    VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
++    VulkanRayScene *rayScene = (VulkanRayScene *)scene;
++    VkAccelerationStructureGeometryKHR geometry;
++    VkAccelerationStructureBuildGeometryInfoKHR info;
++    if (count > rayScene->most) {
++        return SDL_SetError("Too many things for this ray scene");
++    }
++    VulkanBuffer *result = VULKAN_INTERNAL_TakeRayBuffer(vulkanCommandBuffer, rayScene->result);
++    VulkanBuffer *scratch = VULKAN_INTERNAL_TakeRayBuffer(vulkanCommandBuffer, rayScene->scratch);
++    VulkanBuffer *input = VULKAN_INTERNAL_TakeRayBuffer(vulkanCommandBuffer, rayScene->input);
++    if (!result || !scratch || !input) {
++        return false;
++    }
++    VkAccelerationStructureInstanceKHR *to = (VkAccelerationStructureInstanceKHR *)(input->usedRegion->allocation->mapPointer + input->usedRegion->resourceOffset);
++    for (Uint32 i = 0; i < count; i += 1) {
++        VulkanRayMesh *mesh = (VulkanRayMesh *)things[i].mesh;
++        VkAccelerationStructureInstanceKHR thing;
++        VkAccelerationStructureDeviceAddressInfoKHR address;
++        if (!mesh->built) {
++            return SDL_SetError("A ray mesh was not built");
++        }
++        VULKAN_INTERNAL_TrackBuffer(vulkanCommandBuffer, mesh->result->activeBuffer);
++        SDL_zero(address);
++        address.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
++        address.accelerationStructure = mesh->result->activeBuffer->rays;
++        SDL_zero(thing);
++        SDL_memcpy(thing.transform.matrix, things[i].rows, sizeof(thing.transform.matrix));
++        thing.instanceCustomIndex = things[i].number;
++        thing.mask = 0xFF;
++        thing.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
++        thing.accelerationStructureReference = renderer->vkGetAccelerationStructureDeviceAddressKHR(renderer->logicalDevice, &address);
++        SDL_memcpy(&to[i], &thing, sizeof(thing));
++    }
++    VULKAN_INTERNAL_DescribeRays(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, false, VULKAN_INTERNAL_RayAddress(renderer, input), &geometry, &info);
++    VULKAN_INTERNAL_WaitForRays(vulkanCommandBuffer);
++    VULKAN_INTERNAL_BuildRays(vulkanCommandBuffer, &info, count, result, scratch);
++    VULKAN_INTERNAL_WaitForRays(vulkanCommandBuffer);
++    return true;
++}
++
+ static void VULKAN_ReleaseBuffer(
+     SDL_GPURenderer *driverData,
+     SDL_GPUBuffer *buffer)
+@@ -7744,6 +8096,7 @@
+                 bufferContainer->activeBuffer);
+ 
+             vulkanCommandBuffer->fragmentStorageBufferBindings[firstSlot + i] = bufferContainer->activeBuffer->buffer;
++            vulkanCommandBuffer->fragmentRays[firstSlot + i] = bufferContainer->activeBuffer->rays;
+             vulkanCommandBuffer->needNewFragmentResourceDescriptorSet = true;
+         }
+     }
+@@ -11953,6 +12306,15 @@
+                              ? features->desiredApiVersion
+                              : VK_MAKE_VERSION(1, 0, 0);
+ 
++    // Shonit Engine: ray tracing needs 1.2, where there is one
++    if (!features->usesCustomVulkanOptions) {
++        PFN_vkEnumerateInstanceVersion enumerateInstanceVersion = (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
++        Uint32 instanceVersion = 0;
++        if (enumerateInstanceVersion && enumerateInstanceVersion(&instanceVersion) == VK_SUCCESS && instanceVersion >= VK_API_VERSION_1_2) {
++            appInfo.apiVersion = VK_API_VERSION_1_2;
++        }
++    }
++
+     createFlags = 0;
+ 
+     originalInstanceExtensionNames = SDL_Vulkan_GetInstanceExtensions(&instanceExtensionCount);
+@@ -12461,6 +12823,54 @@
+     return 1;
+ }
+ 
++// Shonit Engine: what the card needs to have for ray scenes
++static const char *rayExtensions[] = {
++    VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
++    VK_KHR_RAY_QUERY_EXTENSION_NAME,
++    VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME
++};
++
++static bool VULKAN_INTERNAL_SupportsRays(VulkanRenderer *renderer, VulkanFeatures *features)
++{
++    Uint32 count = 0, found = 0;
++    VkExtensionProperties *available;
++    VkPhysicalDeviceFeatures2 all;
++    VkPhysicalDeviceBufferDeviceAddressFeatures addresses;
++    VkPhysicalDeviceAccelerationStructureFeaturesKHR structures;
++    VkPhysicalDeviceRayQueryFeaturesKHR queries;
++
++    if (features->usesCustomVulkanOptions || !renderer->vkGetPhysicalDeviceFeatures2 ||
++        renderer->physicalDeviceProperties.properties.apiVersion < VK_API_VERSION_1_2) {
++        return false;
++    }
++    renderer->vkEnumerateDeviceExtensionProperties(renderer->physicalDevice, NULL, &count, NULL);
++    available = SDL_malloc(count * sizeof(VkExtensionProperties));
++    if (!available) {
++        return false;
++    }
++    renderer->vkEnumerateDeviceExtensionProperties(renderer->physicalDevice, NULL, &count, available);
++    for (Uint32 i = 0; i < SDL_arraysize(rayExtensions); i += 1) {
++        found += SupportsInstanceExtension(rayExtensions[i], available, count);
++    }
++    SDL_free(available);
++    if (found != SDL_arraysize(rayExtensions)) {
++        return false;
++    }
++    SDL_zero(all);
++    SDL_zero(addresses);
++    SDL_zero(structures);
++    SDL_zero(queries);
++    all.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++    all.pNext = &addresses;
++    addresses.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
++    addresses.pNext = &structures;
++    structures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
++    structures.pNext = &queries;
++    queries.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
++    renderer->vkGetPhysicalDeviceFeatures2(renderer->physicalDevice, &all);
++    return addresses.bufferDeviceAddress && structures.accelerationStructure && queries.rayQuery;
++}
++
+ static Uint8 VULKAN_INTERNAL_CreateLogicalDevice(
+     VulkanRenderer *renderer,
+     VulkanFeatures *features)
+@@ -12538,13 +12948,36 @@
+ 
+     deviceExtensions = SDL_stack_alloc(
+         const char *,
+-        extensionCount + features->additionalDeviceExtensionCount);
++        extensionCount + features->additionalDeviceExtensionCount + SDL_arraysize(rayExtensions));
+ 
+     CreateDeviceExtensionArray(&renderer->supports, deviceExtensions);
+     for (i = 0; i < features->additionalDeviceExtensionCount; ++i) {
+         deviceExtensions[extensionCount++] = features->additionalDeviceExtensionNames[i];
+     }
+ 
++    VkPhysicalDeviceBufferDeviceAddressFeatures rayAddresses;
++    VkPhysicalDeviceAccelerationStructureFeaturesKHR rayStructures;
++    VkPhysicalDeviceRayQueryFeaturesKHR rayQueries;
++    renderer->supportsRays = VULKAN_INTERNAL_SupportsRays(renderer, features);
++    if (renderer->supportsRays) {
++        for (i = 0; i < SDL_arraysize(rayExtensions); i += 1) {
++            deviceExtensions[extensionCount++] = rayExtensions[i];
++        }
++        SDL_zero(rayAddresses);
++        SDL_zero(rayStructures);
++        SDL_zero(rayQueries);
++        rayQueries.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
++        rayQueries.pNext = (void *)deviceCreateInfo.pNext;
++        rayQueries.rayQuery = VK_TRUE;
++        rayStructures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
++        rayStructures.pNext = &rayQueries;
++        rayStructures.accelerationStructure = VK_TRUE;
++        rayAddresses.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
++        rayAddresses.pNext = &rayStructures;
++        rayAddresses.bufferDeviceAddress = VK_TRUE;
++        deviceCreateInfo.pNext = &rayAddresses;
++    }
++
+     deviceCreateInfo.enabledExtensionCount = extensionCount;
+     deviceCreateInfo.ppEnabledExtensionNames = deviceExtensions;
+ 
+@@ -12895,6 +13328,9 @@
+     // FIXME: just move this into this function
+     result = (SDL_GPUDevice *)SDL_calloc(1, sizeof(SDL_GPUDevice));
+     ASSIGN_DRIVER(VULKAN)
++    if (renderer->supportsRays) {
++        ASSIGN_RAY_DRIVER(VULKAN)
++    }
+ 
+     result->driverData = (SDL_GPURenderer *)renderer;
+     result->shader_formats = SDL_GPU_SHADERFORMAT_SPIRV;
+diff -ruN a/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h b/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h
+--- a/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h	2026-12-31 09:07:44.093715910 +0530
++++ b/src/gpu/vulkan/SDL_gpu_vulkan_vkfuncs.h	2026-12-31 09:07:44.209959412 +0530
+@@ -164,6 +164,14 @@
+ VULKAN_DEVICE_FUNCTION(vkUpdateDescriptorSets)
+ VULKAN_DEVICE_FUNCTION(vkWaitForFences)
+ 
++// Shonit Engine: ray scenes
++VULKAN_DEVICE_FUNCTION(vkGetBufferDeviceAddress)
++VULKAN_DEVICE_FUNCTION(vkCreateAccelerationStructureKHR)
++VULKAN_DEVICE_FUNCTION(vkDestroyAccelerationStructureKHR)
++VULKAN_DEVICE_FUNCTION(vkGetAccelerationStructureBuildSizesKHR)
++VULKAN_DEVICE_FUNCTION(vkCmdBuildAccelerationStructuresKHR)
++VULKAN_DEVICE_FUNCTION(vkGetAccelerationStructureDeviceAddressKHR)
++
+ // VK_KHR_swapchain
+ VULKAN_DEVICE_FUNCTION(vkAcquireNextImageKHR)
+ VULKAN_DEVICE_FUNCTION(vkCreateSwapchainKHR)

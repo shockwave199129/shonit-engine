@@ -1,0 +1,27 @@
+{
+  "things": [
+    {"kind": "start",
+     "look": [{"mesh": "body", "color": "#e4572e"}, {"mesh": "head", "color": "#ffd9b3", "at": [0, 1.1, 0]}],
+     "body": {"how": "mover", "size": [0.7, 1.4, 0.7]}},
+
+    {"kind": "block",
+     "look": [{"mesh": "grassy box"}],
+     "body": {"how": "solid"}},
+
+    {"kind": "platform", "size": [2.4, 0.5, 2.4],
+     "look": [{"mesh": "box", "color": "#c98b4b"}],
+     "body": {"how": "solid"}},
+
+    {"kind": "tree",
+     "look": [{"mesh": "trunk", "color": "#7b4f2c"}, {"mesh": "leaves", "color": "#2f7d4f", "at": [0, 1.1, 0]}],
+     "body": {"how": "solid", "size": [0.6, 3.5, 0.6]}},
+
+    {"kind": "crystal", "spin": 115, "bob": 0.08,
+     "look": [{"mesh": "crystal low", "color": "#35b6e6", "at": [0, -0.35, 0]}, {"mesh": "crystal top", "color": "#6be7ff", "at": [0, 0.1, 0]}],
+     "body": {"how": "touch", "size": [0.8, 1.2, 0.8], "at": [0, -0.6, 0]}},
+
+    {"kind": "spring",
+     "look": [{"mesh": "disc", "color": "#f4d35e"}, {"mesh": "disc", "color": "#e4572e", "at": [0, 0.12, 0], "size": [0.7, 1, 0.7]}],
+     "body": {"how": "touch", "size": [1, 0.3, 1]}}
+  ]
+}

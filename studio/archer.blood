@@ -1,0 +1,48 @@
+/// The courtyard of The Shrine Archer in the editor.
+namespace studio
+
+struct Court { game: archer.game.Game, ed: editor.Editor }
+
+fn make_court(mut a: render.Assets) -> Court needs { render.Host } {
+    let texts = a.texts()
+    let game = archer.game.create(mut a)
+    let p = game.feet()
+    let ed = editor.Editor.new(archer.game.FILES, 1, texts, game.art.names, p.add(math.Vec3.new(0.7, 1.9, 3.2)), p.add(math.Vec3.new(0.0, 1.2, 0.0)))
+    for (kind, model, turn) in game.art.shown() { ed.show(kind, model, turn) }
+    // Enemies come by themselves, out of the "spawn" places.
+    for kind in ["slime", "small-slime", "blue-reaper", "purple-reaper"] { ed.skip(kind) }
+    Court { game: move game, ed: move ed }
+}
+
+fn Court.step(mut s: Court, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host, physics.Solver } {
+    s.ed.look_speed = s.game.menu.settings.look_speed
+    match s.ed.update(i) {
+        .Nothing => {}
+        .Opened => {
+            s.game.try_level(s.ed.text())
+            s.game.look_at(s.ed.world)
+        }
+        .Changed => s.game.look_at(s.ed.world)
+        .Play => s.game.try_level(s.ed.text())
+        .Close => return .Quit
+        // Leaving the game only leads back here.
+        .Game => if archer.game.update(mut s.game, i, mut a) is .Quit { s.ed.come_back() }
+    }
+    .Continue
+}
+
+fn show_court(s: Court, mut f: render.Scene) {
+    if !s.ed.open {
+        archer.game.draw(s.game, mut f)
+        s.ed.draw_over_game(mut f)
+        return
+    }
+    s.game.light(mut f)
+    s.ed.aim_camera(mut f)
+    s.game.draw_level(mut f)
+    s.ed.draw(mut f)
+}
+
+fn edit_archer() -> u8 needs { render.Host, physics.Solver } {
+    render.play<Court>("Level editor, The Shrine Archer", 1280, 720, archer.game.FILES, { mut a => make_court(mut a) }, { mut s, i, mut a => s.step(i, mut a) }, show_court)
+}

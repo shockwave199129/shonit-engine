@@ -1,0 +1,243 @@
+/// Turns a game into a folder for players: one program, one locked file with everything it needs, and the
+/// licences. It builds the program with `blood`, so that has to be installed.
+namespace ship
+
+pub extern service Files {
+    fn error(mut out: [u8]) -> i32 = "ship_error"
+    fn exists(path: [u8]) -> i32 = "ship_exists"
+    fn folder(path: [u8]) -> i32 = "ship_folder"
+    fn copy(from: [u8], to: [u8]) -> i32 = "ship_copy"
+    fn write(path: [u8], data: [u8]) -> i32 = "ship_write"
+    fn list(path: [u8], mut out: [u8]) -> i32 = "ship_list"
+    fn start(args: [u8]) -> i32 = "ship_start"
+    fn poll() -> i32 = "ship_poll"
+    fn said(mut out: [u8]) -> i32 = "ship_said"
+    fn stop() = "ship_stop"
+    fn show(path: [u8]) -> i32 = "ship_show"
+    fn args(mut out: [u8]) -> i32 = "ship_args"
+    fn wait(ms: i32) = "ship_wait"
+    fn pack(out: [u8], key: [u8], names: [u8]) -> i32 = "ship_pack"
+    fn library(mut out: [u8]) -> i32 = "ship_library"
+    fn fetch(from: [u8], to: [u8]) -> i32 = "ship_fetch"
+    fn finish(program: [u8], key: [u8], icon: [u8]) -> i32 = "ship_finish"
+}
+
+@derive(Eq)
+pub enum Stage {
+    Build
+    Building
+    Pack
+    Finish
+    Wrap
+    Wrapping
+    /// The folder that is ready.
+    Done { folder: str }
+    Failed { why: str }
+}
+
+/// One export. Call `step` until it says that it is over.
+pub struct Job {
+    /// The package, which is also the folder in `games`.
+    pub game: str
+    /// What players see, also as the name of the program.
+    pub title: str
+    pub stage: Stage = .Build
+    /// More about a failure: the end of what the compiler said.
+    pub details: str = ""
+    /// How much is in the locked file.
+    pub files: u64 = 0
+}
+
+/// Everything the engine is made with that asks to be named.
+priv const LICENCES: [(str, str); 4] = [
+    ("render/vendor/SDL3-LICENSE.txt", "SDL3 (changed, with ray tracing added).txt"), ("render/vendor/cgltf/LICENSE", "cgltf.txt")
+    ("render/font/OFL.txt", "Inter font.txt"), ("physics/vendor/box3d/LICENSE", "Box3D.txt")
+]
+
+pub fn Job.new(game: str, title: str) -> Job { Job { game: game.clone(), title: title.clone() } }
+
+pub fn Job.over(j: Job) -> bool { match j.stage { .Done { .. } | .Failed { .. } => true, _ => false } }
+
+/// What it is doing, in words.
+pub fn Job.now(j: Job) -> str {
+    match j.stage {
+        .Build | .Building => "Building ${j.title}. This can take a few minutes."
+        .Pack => "Locking its files"
+        .Finish => "Finishing the program"
+        .Wrap | .Wrapping => "Making one file of it"
+        .Done { folder } => "Ready: $folder"
+        .Failed { why } => why.clone()
+    }
+}
+
+priv fn windows() -> bool { std.os.target_os() == 2u8 }
+
+fn Job.folder(j: Job) -> str { "finished/${j.title}" }
+
+priv fn b(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+priv fn why_not() -> str needs { Files } {
+    let buf: Vec<u8> = Vec.filled<u8>(1000, 0u8)
+    let n = Files.error(mut buf.view_of_mut()).to_u64()
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
+/// The words behind the program's name when it was started.
+pub fn args() -> Vec<str> needs { Files } {
+    let buf: Vec<u8> = Vec.filled<u8>(1000, 0u8)
+    let n = Files.args(mut buf.view_of_mut()).to_u64()
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(buf.view_of()[0..n]).split("\n") { if line.len() > 0 { out.push(line.clone()) } }
+    move out
+}
+
+/// Every file under a folder.
+pub fn list(folder: str) -> Vec<str> needs { Files } {
+    let buf: Vec<u8> = []
+    let out: Vec<str> = []
+    for _ in 0..3 {
+        let n = Files.list(b(folder).view_of(), mut buf.view_of_mut())
+        if n < 0 { return out }
+        if n.to_u64() <= buf.len() {
+            for line in std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]).split("\n") { if line.len() > 0 { out.push(line.clone()) } }
+            return out
+        }
+        buf = Vec.filled<u8>(n.to_u64(), 0u8)
+    }
+    move out
+}
+
+/// Whether players need a file from a game's folder. Code, notes, keys and old copies stay behind.
+pub fn goes_along(path: str) -> bool {
+    for end in [".blood", ".md", ".key", ".bak", ".new", ".blend", ".psd"] { if path.ends_with(end) { return false } }
+    let hidden = path.starts_with(".") || path.contains("/.")
+    !hidden && path != "icon.png" && path != "icon.ico"
+}
+
+/// The file that one of your own models takes the place of: models/slime.glb for models/own/slime.glb.
+pub fn stands_for(path: str) -> Option<str> { if path.contains("/own/") { .Some(path.replace("/own/", "/")) } else { .None } }
+
+/// Does the next bit of work.
+pub fn Job.step(mut j: Job) needs { Files } {
+    match j.stage {
+        .Build => j.begin()
+        .Building => {
+            let code = Files.poll()
+            if code < 0 { return }
+            if code == 0 { j.stage = .Pack } else {
+                let buf: Vec<u8> = Vec.filled<u8>(3000, 0u8)
+                let n = Files.said(mut buf.view_of_mut()).to_u64()
+                j.details = std.text.from_utf8_lossy(buf.view_of()[0..n])
+                j.stage = .Failed { why: "${j.title} could not be built" }
+            }
+        }
+        .Pack => j.pack()
+        .Finish => j.finish()
+        .Wrap => {
+            // A zip often forgets that a file is a program, and then it does not start on Linux. This does not.
+            if Files.start(b("tar\nczf\n${j.folder()}.tar.gz\n-C\nfinished\n${j.title}").view_of()) == 0 { j.fail_with("The .tar.gz could not be made") } else { j.stage = .Wrapping }
+        }
+        .Wrapping => {
+            let code = Files.poll()
+            if code == 0 { j.stage = .Done { folder: j.folder() } } else if code > 0 { j.stage = .Failed { why: "The .tar.gz could not be made" } }
+        }
+        .Done { .. } | .Failed { .. } => {}
+    }
+}
+
+fn Job.fail_with(mut j: Job, what: str) needs { Files } { j.stage = .Failed { why: "$what: ${why_not()}" } }
+
+priv fn Job.built(j: Job) -> str { "finished/build/${j.game}${if windows() { ".exe" } else { "" }}" }
+
+priv fn Job.key(j: Job) -> str { "games/${j.game}/release.key" }
+
+fn Job.begin(mut j: Job) needs { Files } {
+    if Files.exists(b("games/${j.game}/package.blood").view_of()) == 0 {
+        j.stage = .Failed { why: "There is no game in games/${j.game}. Keep this program in the engine's main folder" }
+        return
+    }
+    if Files.folder(b("finished/build").view_of()) == 0 || Files.folder(b("${j.folder()}/Licences").view_of()) == 0 {
+        j.fail_with("The folder could not be made")
+        return
+    }
+    let order = "blood\nbuild\n${j.game}.main\n--release\n-o\n${j.built()}"
+    // On Windows, "blood" may also be a script, which only the command line can start.
+    if Files.start(b(order).view_of()) == 0 && (!windows() || Files.start(b("cmd.exe\n/c\n$order").view_of()) == 0) {
+        j.fail_with("Blood could not be started, so it may not be installed")
+        return
+    }
+    j.stage = .Building
+}
+
+fn Job.pack(mut j: Job) needs { Files } {
+    let home = "games/${j.game}"
+    let names = ""
+    j.files = 0
+    let all = list(home)
+    let replaced: Vec<str> = []
+    for f in all { if stands_for(f) is .Some(usual) { replaced.push(usual) } }
+    for f in all {
+        if f.ends_with("CREDITS.md") {
+            // Whoever made the models has to be named wherever the game goes.
+            if Files.copy(b("$home/$f").view_of(), b("${j.folder()}/Licences/Credits.txt").view_of()) == 0 {
+                j.fail_with("The credits could not be copied")
+                return
+            }
+        }
+        if !goes_along(f) || replaced.contains(f) { continue }
+        names.push("$home/$f\n")
+        j.files += 1
+    }
+    if Files.pack(b("${j.folder()}/game.shonit").view_of(), b(j.key()).view_of(), b(names).view_of()) == 0 {
+        j.fail_with("Its files could not be locked")
+        return
+    }
+    j.stage = .Finish
+}
+
+fn Job.finish(mut j: Job) needs { Files } {
+    let program = "${j.folder()}/${j.title}${if windows() { ".exe" } else { "" }}"
+    if Files.copy(b(j.built()).view_of(), b(program).view_of()) == 0 {
+        j.fail_with("The program could not be put in its folder. Close the game if it is running")
+        return
+    }
+    let icon = ""
+    for path in ["games/${j.game}/icon.png", "ship/icon.png"] { if icon.len() == 0 && Files.exists(b(path).view_of()) == 1 { icon = path.clone() } }
+    if Files.finish(b(program).view_of(), b(j.key()).view_of(), b(icon).view_of()) == 0 {
+        j.fail_with("The program could not be finished")
+        return
+    }
+    let buf: Vec<u8> = Vec.filled<u8>(2000, 0u8)
+    let n = Files.library(mut buf.view_of_mut()).to_u64()
+    if n == 0 || Files.fetch(buf.view_of()[0..n], b("${j.folder()}/${if windows() { "SDL3.dll" } else { "libSDL3.so.0" }}").view_of()) == 0 {
+        j.fail_with("SDL could not be copied")
+        return
+    }
+    // Windows has the icon inside the program. Elsewhere the game reads it when it starts.
+    if !windows() && icon.len() > 0 && Files.copy(b(icon).view_of(), b("${j.folder()}/icon.png").view_of()) == 0 {
+        j.fail_with("The icon could not be copied")
+        return
+    }
+    for (from, to) in LICENCES {
+        if Files.copy(b(from).view_of(), b("${j.folder()}/Licences/$to").view_of()) == 0 {
+            j.fail_with("A licence could not be copied")
+            return
+        }
+    }
+    j.stage = if windows() { .Done { folder: j.folder() } } else { .Wrap }
+}
+
+/// What to give to players, for the last page.
+pub fn Job.give(j: Job) -> str { if windows() { "Give players the whole folder, as a zip for example." } else { "Give players ${j.folder()}.tar.gz." } }
+
+/// Stops the compiler when the export is given up.
+pub fn Job.cancel(mut j: Job) needs { Files } {
+    Files.stop()
+    j.stage = .Failed { why: "Stopped" }
+}
+
+/// Opens the finished folder in the system's file window.
+pub fn Job.show(j: Job) needs { Files } { let _ = Files.show(b(j.folder()).view_of()) }
+
+/// Waits a little between two steps, for callers without frames of their own.
+pub fn rest() needs { Files } { Files.wait(50) }

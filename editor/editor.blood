@@ -1,0 +1,635 @@
+/// A level editor for programs that make levels, such as `studio`. Games do not use it, so that none of it
+/// comes with them.
+///
+/// The program keeps the game and an `Editor` side by side. In each step it gives the input to `update`
+/// first and does what that returns. While `open`, it draws the level with `aim_camera` before and `draw`
+/// after. Otherwise the game draws, with `draw_over_game` after it.
+namespace editor
+
+@derive(Copy, Eq)
+pub enum Tool { Move, Turn, Size }
+
+/// What the program has to do after an update.
+@derive(Copy, Eq)
+pub enum Did {
+    Nothing
+    /// The editor has just opened. Start the game anew, then show `world`.
+    Opened
+    /// `world` is new. Show that.
+    Changed
+    /// Start the game with the level in `text`.
+    Play
+    /// The editor is not open, so the game takes this step.
+    Game
+    /// The window may close.
+    Close
+}
+
+/// The model a kind is drawn with, turned by some radians.
+priv struct Shown { kind: str, model: render.ModelId, turn: f32 }
+
+/// What the mouse is holding on to.
+@derive(Copy, Eq)
+priv enum Grab { Nothing, Line { n: u64 }, Flat, Ring, Grow { n: u64 }, Field { n: u64 }, Things }
+
+pub struct Editor {
+    pub open: bool = false
+    /// There are changes that no file has yet.
+    pub unsaved: bool = false
+    pub world: engine.World = engine.World.new()
+    /// How fast looking round is, from the player's settings.
+    pub look_speed: f32 = 1.0
+    path: str
+    /// Which of the watched files the level is.
+    file: u64
+    level_text: str
+    kinds_text: str
+    /// Has tried to open the level, and has done so.
+    tried: bool = false
+    begun: bool = false
+    wanted: bool = false
+    /// Asks whether to save before closing.
+    asking: bool = false
+    names: render.Library
+    models: Vec<Shown> = []
+    /// Kinds that only the game itself makes.
+    skips: Vec<str> = []
+    level: engine.Level = engine.Level { things: [] }
+    kinds: engine.Level = engine.Level { things: [] }
+    /// The box around each thing, in its own space.
+    boxes: Vec<(math.Vec3, math.Vec3)> = []
+    /// Numbers of the things that are picked, the one that was picked last at the end.
+    pub picked: Vec<u64> = []
+    pub tool: Tool = .Move
+    /// Which of `SNAPS` places go by.
+    snap: u64 = 1
+    /// Shows walls and the like that players never see.
+    unseen: bool = false
+    /// The left side lists kinds to add instead of what is in the level.
+    adding: bool = false
+    /// The kind that a click adds, and where it would go.
+    brush: Option<str> = Option.None
+    spot: Option<math.Vec3> = Option.None
+    scroll: f32 = 0.0
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 8.0, z: 16.0 }
+    yaw: f32 = 3.1415927
+    pitch: f32 = -0.4
+    view_deg: f32 = 60.0
+    flying: bool = false
+    was_right: bool = false
+    grab: Grab = .Nothing
+    /// Where the mouse went down, and whether it has moved since.
+    from_x: f32 = 0.0
+    from_y: f32 = 0.0
+    moved: bool = false
+    grab_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    grab_far: f32 = 0.0
+    /// From the mouse to the foot of the thing it holds, in pixels.
+    foot_x: f32 = 0.0
+    foot_y: f32 = 0.0
+    /// The level when the mouse went down.
+    before: engine.Level = engine.Level { things: [] }
+    undone: Vec<engine.Level> = []
+    redone: Vec<engine.Level> = []
+    /// The field that is being typed into.
+    typing: Option<u64> = Option.None
+    typed: str = ""
+    note: str = ""
+    note_left: u64 = 0
+    /// The text last written to or read from the file.
+    saved: str = ""
+}
+
+/// Steps in metres; 0 is freely.
+priv const SNAPS: [f32; 4] = [0.0, 0.1, 0.5, 1.0]
+priv const UNDOS: u64 = 200
+priv const DEG: f32 = 0.017453292
+
+fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// `files` are what `render.play` watches and `texts` what is in them: first the kinds of things, and the
+/// level is number `file`. `names` has the meshes and textures they can name. The camera starts at `eye`.
+pub fn Editor.new(files: [str], file: u64, texts: [str], names: render.Library, eye: math.Vec3, target: math.Vec3) -> Editor {
+    let way = target.sub(eye).normalize_or_zero()
+    Editor {
+        path: files[file].clone(), file, level_text: texts[file].clone(), kinds_text: texts[0].clone(), names: names.clone()
+        eye, yaw: std.f32.atan2(way.x, way.z), pitch: std.f32.asin(std.num.clamp<f32>(way.y, -0.99, 0.99))
+    }
+}
+
+/// Says that the game draws a kind as this model, turned by some radians and as big as the thing is.
+pub fn Editor.show(mut e: Editor, kind: str, model: render.ModelId, turn: f32) { e.models.push(Shown { kind: kind.clone(), model, turn }) }
+
+/// Leaves a kind out of the list of what can be added, because only the game itself makes it.
+pub fn Editor.skip(mut e: Editor, kind: str) { e.skips.push(kind.clone()) }
+
+/// The kinds that can be added, by their place in the file of kinds.
+fn Editor.offers(e: Editor) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in 0..e.kinds.things.len() {
+        let wanted = true
+        for s in e.skips { if s == e.kinds.things[n].kind { wanted = false } }
+        if wanted { out.push(n) }
+    }
+    move out
+}
+
+/// Reads the level the first time. Returns whether there is one to edit now.
+fn Editor.begin(mut e: Editor) -> bool needs { render.Host } {
+    if e.begun { return e.rebuild() }
+    let read: Option<(engine.Level, engine.Level)> = { .Some((engine.Level.parse(e.level_text)?, engine.Level.parse(e.kinds_text)?)) } catch { engine.BadLevel { why } => {
+        e.say(why)
+        .None
+    } }
+    let .Some((l, k)) = move read else { return false }
+    e.kinds = move k
+    e.level = move l
+    if !e.rebuild() { return false }
+    e.saved = e.level.to_text()
+    e.begun = true
+    true
+}
+
+/// The level as the text of its file.
+pub fn Editor.text(e: Editor) -> str { e.level.to_text() }
+
+pub fn Editor.say(mut e: Editor, text: str) {
+    e.note = text.clone()
+    e.note_left = 200
+}
+
+/// Takes in files that were changed outside. Returns whether the level looks different now.
+fn Editor.read_files(mut e: Editor, i: engine.Input) -> bool needs { render.Host } {
+    let new = false
+    if i.new_text(0) is .Some(text) {
+        e.kinds_text = text.clone()
+        let read: Option<engine.Level> = { .Some(engine.Level.parse(text)?) } catch { engine.BadLevel { why } => {
+            e.say(why)
+            .None
+        } }
+        if move read is .Some(k) { if e.begun {
+            let old = e.kinds.clone()
+            e.kinds = move k
+            e.brush = .None
+            if e.rebuild() { new = true } else { e.kinds = move old }
+        } }
+    }
+    let .Some(text) = i.new_text(e.file) else { return new }
+    e.level_text = text.clone()
+    if !e.begun || text == e.saved { return new }
+    if e.unsaved {
+        e.say("The file was changed outside. Saving here will replace that.")
+        return new
+    }
+    let read: Option<engine.Level> = { .Some(engine.Level.parse(text)?) } catch { engine.BadLevel { why } => {
+        e.say(why)
+        .None
+    } }
+    if move read is .Some(l) {
+        let old = e.level.clone()
+        e.level = move l
+        if e.rebuild() {
+            e.saved = e.level.to_text()
+            e.picked.clear()
+            e.grab = .Nothing
+            e.typing = .None
+            e.undone.push(move old)
+            e.redone.clear()
+            return true
+        }
+        e.level = move old
+    }
+    new
+}
+
+/// Makes the world and the boxes anew. When the level cannot be, says why and returns false.
+fn Editor.rebuild(mut e: Editor) -> bool needs { render.Host } {
+    let made: Option<engine.World> = { .Some(e.names.build_level(e.level, e.kinds)?) } catch { engine.BadLevel { why } => {
+        e.say(why)
+        .None
+    } }
+    let .Some(w) = move made else { return false }
+    e.world = move w
+    e.boxes.clear()
+    let count = e.level.things.len()
+    for n in 0..count {
+        let b = e.box_of(n)
+        e.boxes.push(b)
+    }
+    true
+}
+
+fn Editor.model_of(e: Editor, kind: str) -> Option<(render.ModelId, f32)> {
+    for s in e.models { if s.kind == kind { return .Some((s.model, s.turn)) } }
+    .None
+}
+
+/// Whether players never see a thing, and whether it is something solid.
+fn Editor.hidden(e: Editor, n: u64) -> (bool, bool) {
+    let t = e.world.get(e.world.all()[n])
+    if t.parts.len() > 0 || e.model_of(t.kind) is .Some(_) { return (false, false) }
+    let solid = match t.body { .Some(b) => b.how == .Solid, .None => false }
+    (true, solid)
+}
+
+/// Whether the editor shows a thing at the moment.
+fn Editor.visible(e: Editor, n: u64) -> bool {
+    let (hidden, solid) = e.hidden(n)
+    !hidden || !solid || e.unseen || e.is_picked(n)
+}
+
+pub fn Editor.is_picked(e: Editor, n: u64) -> bool {
+    for p in e.picked { if p == n { return true } }
+    false
+}
+
+/// Where the space of a thing's box is in the world: its place, turn and size.
+fn Editor.frame(e: Editor, n: u64) -> (math.Vec3, math.Quat, math.Vec3) {
+    let t = e.world.get(e.world.all()[n])
+    if e.model_of(t.kind) is .Some((_, turn)) {
+        // A model that is turned to the side is as wide as the thing is deep.
+        let aside = std.f32.sin(turn).abs() > 0.7
+        return (t.pos, t.facing().mul(math.Quat.from_rotation_y(turn)), if aside { v(t.size.z, t.size.y, t.size.x) } else { t.size })
+    }
+    (t.pos, t.facing(), t.size)
+}
+
+fn Editor.box_of(e: Editor, n: u64) -> (math.Vec3, math.Vec3) needs { render.Host } {
+    let t = e.world.get(e.world.all()[n])
+    if e.model_of(t.kind) is .Some((model, _)) { if render.model_box(model) is .Some(b) { return b } }
+    if t.parts.len() > 0 {
+        let (lo, hi) = (v(1.0e9, 1.0e9, 1.0e9), v(-1.0e9, -1.0e9, -1.0e9))
+        for p in t.parts {
+            let .Some((a, b)) = render.mesh_box(p.mesh) else { continue }
+            let (a, b) = (a.mul(p.size).add(p.at), b.mul(p.size).add(p.at))
+            lo = v(std.num.min<f32>(lo.x, a.x), std.num.min<f32>(lo.y, a.y), std.num.min<f32>(lo.z, a.z))
+            hi = v(std.num.max<f32>(hi.x, b.x), std.num.max<f32>(hi.y, b.y), std.num.max<f32>(hi.z, b.z))
+        }
+        return (lo, hi)
+    }
+    if t.body is .Some(b) { return (v(b.at.x - b.size.x * 0.5, b.at.y, b.at.z - b.size.z * 0.5), v(b.at.x + b.size.x * 0.5, b.at.y + b.size.y, b.at.z + b.size.z * 0.5)) }
+    (v(-0.35, 0.0, -0.35), v(0.35, 1.7, 0.35))
+}
+
+// ---- The camera ----
+
+fn Editor.ahead(e: Editor) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(e.yaw)
+    let (sp, cp) = std.f32.sin_cos(e.pitch)
+    v(s * cp, sp, c * cp)
+}
+
+fn Editor.right(e: Editor) -> math.Vec3 { e.ahead().cross(v(0.0, 1.0, 0.0)).normalize_or_zero() }
+
+/// The way from the eye through a place in the window.
+fn Editor.ray(e: Editor, x: f32, y: f32, w: f32, h: f32) -> math.Vec3 {
+    let (a, r) = (e.ahead(), e.right())
+    let k = std.f32.tan(e.view_deg * DEG * 0.5) / (h * 0.5)
+    a.add(r.scale((x - w * 0.5) * k)).add(r.cross(a).scale((h * 0.5 - y) * k)).normalize_or_zero()
+}
+
+/// Where a place in the world is in a window of this size, or `.None` behind the camera.
+fn Editor.on_screen(e: Editor, p: math.Vec3, w: f32, h: f32) -> Option<(f32, f32)> {
+    let (a, r, d) = (e.ahead(), e.right(), p.sub(e.eye))
+    let far = d.dot(a)
+    if far < 0.1 { return .None }
+    let k = h * 0.5 / (std.f32.tan(e.view_deg * DEG * 0.5) * far)
+    .Some((w * 0.5 + d.dot(r) * k, h * 0.5 - d.dot(r.cross(a)) * k))
+}
+
+fn Editor.fly(mut e: Editor, i: engine.Input) {
+    if i.mouse_right && !e.was_right && !e.over_panel(i.mouse_x, i.mouse_y, i.view_w, i.view_h) { e.flying = true }
+    if !i.mouse_right { e.flying = false }
+    e.was_right = i.mouse_right
+    if e.flying {
+        e.yaw -= i.mouse_dx * 0.0032 * e.look_speed
+        e.pitch = std.num.clamp<f32>(e.pitch - i.mouse_dy * 0.0032 * e.look_speed, -1.5, 1.5)
+    }
+    // A gamepad flies as well.
+    e.yaw -= i.look_x * 0.04 * e.look_speed
+    e.pitch = std.num.clamp<f32>(e.pitch - i.look_y * 0.03 * e.look_speed, -1.5, 1.5)
+    let (x, y) = if e.flying { (i.axis_x(), i.axis_y()) } else { (i.stick_x, i.stick_y) }
+    let up = if e.flying { (if i.down(.Char('e')) { 1.0f32 } else { 0.0 }) - (if i.down(.Char('q')) { 1.0f32 } else { 0.0 }) } else { i.right_trigger - i.left_trigger }
+    let speed: f32 = if i.down(.Shift) { 0.5 } else { 0.14 }
+    e.eye = e.eye.add(e.ahead().scale(0.0 - y * speed)).add(e.right().scale(x * speed)).add(v(0.0, up * speed, 0.0))
+    if i.wheel != 0.0 && !e.over_panel(i.mouse_x, i.mouse_y, i.view_w, i.view_h) { e.eye = e.eye.add(e.ahead().scale(i.wheel * 1.2)) }
+}
+
+/// Goes to where the picked things fill the view.
+fn Editor.look_at_picked(mut e: Editor) {
+    if e.picked.len() == 0 { return }
+    let n = e.picked[e.picked.len() - 1]
+    let (at, q, s) = e.frame(n)
+    let (lo, hi) = e.boxes[n]
+    let mid = at.add(q.mul_vec3(lo.add(hi).scale(0.5).mul(s)))
+    let big = hi.sub(lo).mul(s).length()
+    e.eye = mid.sub(e.ahead().scale(std.num.clamp<f32>(big * 1.3, 2.0, 60.0)))
+}
+
+// ---- Pointing at things ----
+
+/// How far from `from` along `way` it is to the nearest thing that can be seen, and which one that is.
+fn Editor.hit(e: Editor, from: math.Vec3, way: math.Vec3) -> Option<(u64, f32)> needs { render.Host } {
+    let best: Option<(u64, f32)> = .None
+    let far: f32 = 1000.0
+    let ids = e.world.all()
+    for n in 0..ids.len() {
+        if !e.visible(n) { continue }
+        let (at, q, s) = e.frame(n)
+        let back = q.conjugate()
+        let (o, d) = (over(back.mul_vec3(from.sub(at)), s), over(back.mul_vec3(way), s))
+        let (lo, hi) = e.boxes[n]
+        let .Some(near) = enter(o, d, lo, hi) else { continue }
+        if near >= far { continue }
+        let t = e.world.get(ids[n])
+        let found: Option<f32> = .None
+        if e.model_of(t.kind) is .Some((model, _)) { found = render.pick_model(model, o, d) }
+        else if t.parts.len() == 0 { found = .Some(near) }
+        else {
+            for p in t.parts {
+                if render.pick_mesh(p.mesh, over(o.sub(p.at), p.size), over(d, p.size)) is .Some(x) { if x < (found ?? 1.0e9f32) { found = .Some(x) } }
+            }
+        }
+        if found is .Some(x) { if x < far {
+            far = x
+            best = .Some((n, x))
+        } }
+    }
+    best
+}
+
+fn over(a: math.Vec3, b: math.Vec3) -> math.Vec3 { v(a.x / b.x, a.y / b.y, a.z / b.z) }
+
+/// How far along a ray enters a box, or 0 from inside.
+fn enter(o: math.Vec3, d: math.Vec3, lo: math.Vec3, hi: math.Vec3) -> Option<f32> {
+    let (from, to): (f32, f32) = (0.0, 1.0e9)
+    for (p, w, a, b) in [(o.x, d.x, lo.x, hi.x), (o.y, d.y, lo.y, hi.y), (o.z, d.z, lo.z, hi.z)] {
+        if w.abs() < 1.0e-9 {
+            if p < a || p > b { return .None }
+            continue
+        }
+        let (x, y) = ((a - p) / w, (b - p) / w)
+        from = std.num.max<f32>(from, std.num.min<f32>(x, y))
+        to = std.num.min<f32>(to, std.num.max<f32>(x, y))
+    }
+    if from <= to { .Some(from) } else { .None }
+}
+
+/// Where a ray meets the level surface at height `y`, unless that is very far away.
+fn Editor.on_level(e: Editor, way: math.Vec3, y: f32) -> Option<math.Vec3> {
+    if way.y.abs() < 0.0001 { return .None }
+    let far = (y - e.eye.y) / way.y
+    if far <= 0.0 || far > 400.0 { .None } else { .Some(e.eye.add(way.scale(far))) }
+}
+
+/// How far along the line from `at` in direction `axis` the mouse is nearest to.
+fn Editor.along(e: Editor, at: math.Vec3, axis: math.Vec3, way: math.Vec3) -> f32 {
+    let r = at.sub(e.eye)
+    let (aa, dd, ad) = (axis.dot(axis), way.dot(way), axis.dot(way))
+    let k = aa * dd - ad * ad
+    if k < 0.0001 { return 0.0 }
+    (ad * way.dot(r) - axis.dot(r) * dd) / k
+}
+
+// ---- Changing things ----
+
+fn round_to(x: f32, step: f32) -> f32 { if step <= 0.0 { x } else { std.f32.round(x / step) * step } }
+
+fn at_of(t: engine.Thing) -> math.Vec3 { if t.at.len() == 3 { v(t.at[0], t.at[1], t.at[2]) } else { math.Vec3.ZERO } }
+
+fn Editor.step(e: Editor) -> f32 { SNAPS[e.snap] }
+
+/// Keeps `old` for undoing.
+fn Editor.remember(mut e: Editor, move old: engine.Level) {
+    if e.undone.len() >= UNDOS { e.undone = e.undone[1..e.undone.len()].to_vec() }
+    e.undone.push(move old)
+    e.redone.clear()
+    e.unsaved = true
+}
+
+/// Goes one step back or, with `again`, forward.
+fn Editor.go_back(mut e: Editor, again: bool) -> Did needs { render.Host } {
+    let from = if again { e.redone.len() } else { e.undone.len() }
+    if from == 0 {
+        e.say(if again { "Nothing to do again" } else { "Nothing to undo" })
+        return .Nothing
+    }
+    let now = e.level.clone()
+    if again {
+        e.level = e.redone[from - 1].clone()
+        e.redone.truncate(from - 1)
+        e.undone.push(move now)
+    } else {
+        e.level = e.undone[from - 1].clone()
+        e.undone.truncate(from - 1)
+        e.redone.push(move now)
+    }
+    let count = e.level.things.len()
+    e.picked.retain { n => n < count }
+    e.unsaved = e.level.to_text() != e.saved
+    let _ = e.rebuild()
+    .Changed
+}
+
+fn Editor.remove_picked(mut e: Editor) -> Did needs { render.Host } {
+    if e.picked.len() == 0 { return .Nothing }
+    let old = e.level.clone()
+    let left: Vec<engine.Thing> = []
+    for n in 0..old.things.len() { if !e.is_picked(n) { left.push(old.things[n].clone()) } }
+    e.say("${e.picked.len()} removed. Ctrl+Z brings back.")
+    e.level.things = move left
+    e.picked.clear()
+    e.remember(move old)
+    let _ = e.rebuild()
+    .Changed
+}
+
+fn Editor.copy_picked(mut e: Editor) -> Did needs { render.Host } {
+    if e.picked.len() == 0 { return .Nothing }
+    let old = e.level.clone()
+    let fresh: Vec<u64> = []
+    for n in e.picked {
+        let t = old.things[n].clone()
+        t.at = [t.at[0] + 0.5, t.at[1], t.at[2] + 0.5]
+        fresh.push(e.level.things.len())
+        e.level.things.push(move t)
+    }
+    e.picked = move fresh
+    e.remember(move old)
+    let _ = e.rebuild()
+    .Changed
+}
+
+fn Editor.add(mut e: Editor, kind: str, at: math.Vec3) -> Did needs { render.Host } {
+    let old = e.level.clone()
+    e.level.things.push(engine.Thing { kind: kind.clone(), at: [at.x, at.y, at.z] })
+    if !e.rebuild() {
+        e.level = move old
+        let _ = e.rebuild()
+        return .Nothing
+    }
+    e.picked = [e.level.things.len() - 1]
+    e.remember(move old)
+    .Changed
+}
+
+/// Moves what is picked from where it was in `before`. Only the thing that was grabbed goes by the steps.
+fn Editor.shift(mut e: Editor, by: math.Vec3, x: bool, y: bool, z: bool) {
+    let lead = at_of(e.before.things[e.picked[e.picked.len() - 1]])
+    let to = lead.add(by)
+    let s = e.step()
+    let d = v(if x { round_to(to.x, s) - lead.x } else { 0.0 }, if y { round_to(to.y, s) - lead.y } else { 0.0 }, if z { round_to(to.z, s) - lead.z } else { 0.0 })
+    for n in e.picked {
+        let p = at_of(e.before.things[n]).add(d)
+        e.level.things[n].at = [p.x, p.y, p.z]
+        // A path starts at the thing, so its end goes along.
+        if e.before.things[n].path is .Some(path) { if path.to.len() == 3 {
+            e.level.things[n].path = .Some(engine.Path { to: [path.to[0] + d.x, path.to[1] + d.y, path.to[2] + d.z], seconds: path.seconds })
+        } }
+    }
+}
+
+/// Turns what is picked round the thing that was picked last.
+fn Editor.spin(mut e: Editor, degrees: f32) {
+    let by = if e.snap == 0 { degrees } else { round_to(degrees, 5.0) }
+    let mid = at_of(e.before.things[e.picked[e.picked.len() - 1]])
+    let q = math.Quat.from_rotation_y(by * DEG)
+    for n in e.picked {
+        let p = mid.add(q.mul_vec3(at_of(e.before.things[n]).sub(mid)))
+        e.level.things[n].at = [p.x, p.y, p.z]
+        e.level.things[n].turn = within(e.before.things[n].turn + by)
+    }
+}
+
+/// From -180 to 180 degrees.
+fn within(d: f32) -> f32 { d - std.f32.round(d / 360.0) * 360.0 }
+
+/// The size a thing has, from itself or its kind.
+fn Editor.size_of(e: Editor, t: engine.Thing) -> math.Vec3 {
+    if t.size.len() == 3 { return v(t.size[0], t.size[1], t.size[2]) }
+    for k in e.kinds.things { if k.kind == t.kind && k.size.len() == 3 { return v(k.size[0], k.size[1], k.size[2]) } }
+    math.Vec3.ONE
+}
+
+/// Whoever moves about, such as the player, keeps the size that the game counts on.
+fn Editor.can_grow(e: Editor, n: u64) -> bool {
+    match e.world.get(e.world.all()[n]).body { .Some(b) => b.how != .Mover, .None => true }
+}
+
+/// Sizes the picked thing. Its foot stays where it is, and so does its middle.
+fn Editor.grow(mut e: Editor, axis: u64, by: f32) {
+    let n = e.picked[e.picked.len() - 1]
+    let s = e.size_of(e.before.things[n])
+    let k: f32 = if axis == 1 { 1.0 } else { 2.0 }
+    let to = std.num.max<f32>(round_to([s.x, s.y, s.z][axis] + by * k, e.step()), 0.05)
+    e.level.things[n].size = [if axis == 0 { to } else { s.x }, if axis == 1 { to } else { s.y }, if axis == 2 { to } else { s.z }]
+}
+
+// ---- The numbers on the right ----
+
+/// 0 to 2 place, 3 turn, 4 to 6 size, 7 to 9 lean, 10 the name.
+fn Editor.fields(e: Editor) -> Vec<(u64, str)> {
+    if e.picked.len() != 1 { return [] }
+    let out: Vec<(u64, str)> = [(0, "X"), (1, "Y (up)"), (2, "Z"), (3, "Turn")]
+    if e.can_grow(e.picked[0]) { for f in [(4u64, "Wide"), (5, "High"), (6, "Deep")] { out.push((f.0, f.1.clone())) } }
+    for f in [(7u64, "Tilt x"), (8, "Tilt y"), (9, "Tilt z"), (10, "Name")] { out.push((f.0, f.1.clone())) }
+    move out
+}
+
+fn Editor.field(e: Editor, l: engine.Level, f: u64) -> f32 {
+    let t = l.things[e.picked[0]]
+    let s = e.size_of(t)
+    match f {
+        0 | 1 | 2 => t.at[f]
+        3 => t.turn
+        4 => s.x
+        5 => s.y
+        6 => s.z
+        7 | 8 | 9 => if t.tilt.len() == 3 { t.tilt[f - 7] } else { 0.0 }
+        _ => 0.0
+    }
+}
+
+fn Editor.set_field(mut e: Editor, f: u64, to: f32) {
+    let n = e.picked[0]
+    if to.is_nan() || to.abs() > 9999.0 { return }
+    let s = e.size_of(e.level.things[n])
+    match f {
+        0 | 1 | 2 => {
+            let old = e.level.things[n].at[f]
+            e.level.things[n].at[f] = to
+            if e.level.things[n].path is .Some(p) { if p.to.len() == 3 {
+                let ends = p.to.clone()
+                ends[f] += to - old
+                e.level.things[n].path = .Some(engine.Path { to: move ends, seconds: p.seconds })
+            } }
+        }
+        3 => e.level.things[n].turn = within(to)
+        4 | 5 | 6 => {
+            let to = std.num.max<f32>(to, 0.05)
+            e.level.things[n].size = [if f == 4 { to } else { s.x }, if f == 5 { to } else { s.y }, if f == 6 { to } else { s.z }]
+        }
+        7 | 8 | 9 => {
+            let old = e.level.things[n].tilt.clone()
+            if old.len() != 3 { old = [0.0, 0.0, 0.0] }
+            old[f - 7] = within(to)
+            let flat = old[0] == 0.0 && old[1] == 0.0 && old[2] == 0.0
+            e.level.things[n].tilt = if flat { [] } else { move old }
+        }
+        _ => {}
+    }
+}
+
+/// Takes over what was typed.
+fn Editor.finish_typing(mut e: Editor) -> Did needs { render.Host } {
+    let .Some(f) = e.typing else { return .Nothing }
+    e.typing = .None
+    if e.picked.len() != 1 { return .Nothing }
+    let old = e.level.clone()
+    if f == 10 {
+        e.level.things[e.picked[0]].name = e.typed.trim().clone()
+    } else {
+        let read = number(e.typed)
+        let .Some(to) = read else {
+            e.say("\"${e.typed}\" is not a number")
+            return .Nothing
+        }
+        e.set_field(f, to)
+    }
+    if e.level.to_text() == old.to_text() { return .Nothing }
+    e.remember(move old)
+    let _ = e.rebuild()
+    .Changed
+}
+
+/// A number such as "-12.5".
+fn number(text: str) -> Option<f32> {
+    let bytes = std.bytes.of_str(text)
+    let (whole, part, digits, point, minus): (f32, f32, u64, bool, bool) = (0.0, 1.0, 0, false, false)
+    for n in 0..bytes.len() {
+        let b = bytes[n]
+        if b == 45 && n == 0 { minus = true }
+        else if (b == 46 || b == 44) && !point { point = true }
+        else if b >= 48 && b <= 57 && digits < 9 {
+            digits += 1
+            whole = whole * 10.0 + (b - 48).to_f32()
+            if point { part *= 10.0 }
+        } else { return .None }
+    }
+    if digits == 0 { return .None }
+    .Some((if minus { 0.0 - whole } else { whole }) / part)
+}
+
+/// Writes the file. Returns whether that worked.
+fn Editor.save(mut e: Editor) -> bool needs { render.Host } {
+    let text = e.level.to_text()
+    let why = { render.write_text(e.path, text)?; "" } catch { render.Failed { why } => move why }
+    if why.len() > 0 {
+        e.say("Could not save: $why")
+        return false
+    }
+    e.saved = move text
+    e.unsaved = false
+    e.say("Saved to ${e.path}")
+    true
+}

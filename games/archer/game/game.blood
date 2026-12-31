@@ -1,0 +1,1505 @@
+/// Guard the shrine: an archer against waves of slimes and reapers.
+/// W, A, S and D move, the mouse looks round. The left button shoots at once. Hold the right button
+/// to aim and draw the bow, then the left one lets a power shot go. Holding Shift runs for as long as the
+/// stamina lasts. Space jumps, C dashes out of harm's way and throws back
+/// whoever is near. The guardian in the middle heals whoever stands
+/// beside it. Escape opens the menu, F5 saves, F9 loads.
+/// Gamepad: sticks move and look, RT shoots, LT aims and draws, LB runs, A jumps, B dashes.
+namespace archer.game
+
+pub const FILES: [str; 2] = ["games/archer/things.json", "games/archer/levels/courtyard.json"]
+
+const WALK: f32 = 1.5
+/// Without Shift.
+const JOG: f32 = 3.0
+const RUN: f32 = 5.4
+/// The speed for which the running movement was made.
+const STRIDE: f32 = 4.4
+const AIMING: f32 = 1.7
+const DASH: f32 = 11.0
+const JUMP: f32 = 6.6
+/// While shooting without aiming.
+const QUICK: f32 = 2.4
+const FULL: f32 = 100.0
+/// Seconds of running from full stamina, and seconds until it is full again.
+const RUNS: f32 = 5.0
+const RESTS: f32 = 4.0
+/// How many waves have to be beaten.
+pub const WAVES: u64 = 5
+/// Seconds to the full draw.
+const DRAWN: f32 = 0.9
+/// Seconds from the click to the arrow, without aiming.
+const NOCK: f32 = 0.18
+
+/// A side wall is a wall turned by a quarter.
+priv const SIDEWAYS: f32 = 1.5707963
+
+pub struct Art {
+    pub names: render.Library
+    ground: render.ModelId
+    hills: render.ModelId
+    /// Models that the level file places, by their kind.
+    models: Vec<(str, render.ModelId)>
+    guardian: render.ModelId
+    hero: render.ModelId
+    slime: render.ModelId
+    blue: render.ModelId
+    boss: render.ModelId
+    /// A flat ring that shows where a blow will land.
+    mark: render.MeshId
+    dull: render.TextureId
+    squelch: render.SoundId
+    growl: render.SoundId
+    arrow: render.ModelId
+    bolt: render.MeshId
+    hot: render.TextureId
+    step: render.SoundId
+    stretch: render.SoundId
+    full: render.SoundId
+    pant: render.SoundId
+    loose: render.SoundId
+    thud: render.SoundId
+    clang: render.SoundId
+    knock: render.SoundId
+    boom: render.SoundId
+    zap: render.SoundId
+    hurt: render.SoundId
+    swing: render.SoundId
+    dash: render.SoundId
+    land: render.SoundId
+    heal: render.SoundId
+    gong: render.SoundId
+    won: render.SoundId
+    lost: render.SoundId
+}
+
+/// Kinds in the level file that are drawn as models/shrine/<kind>.glb.
+const MODELS: [str; 14] = ["hall", "torii", "wall", "low-wall", "basin", "stone-lantern", "lantern", "maple-red", "maple-gold", "pine", "bamboo", "rock-a", "rock-b", "cask"]
+
+pub fn load(mut a: render.Assets) -> Art {
+    let names = render.Library.new()
+    let box = render.MeshData.box(1.0, 1.0, 1.0)
+    box.shift(0.0, 0.5, 0.0)
+    names.mesh("box", a.mesh(move box))
+    names.mesh("tube", a.mesh(render.MeshData.tube(0.5, 0.5, 1.0, 28)))
+    let wood = a.image(render.Image.paint(128, 128, { x, y => planks(x, y) }))
+    a.finish(wood, 0.0, 0.75)
+    names.texture("wood", wood)
+    for (name, metal, rough) in [("polished", 1.0f32, 0.2f32), ("painted", 0.0, 0.35), ("dull", 0.0, 0.9)] {
+        let t = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+        a.finish(t, metal, rough)
+        names.texture(name, t)
+    }
+    let hot = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+    a.glow(hot, 6.0)
+    let models: Vec<(str, render.ModelId)> = []
+    for name in MODELS { models.push((name.clone(), a.model_file("games/archer/models/shrine/$name.glb", 0.0))) }
+    models.push(("shrine", a.model_file("games/archer/models/shrine/pedestal.glb", 0.0)))
+    Art {
+        names: move names
+        ground: a.model_file("games/archer/models/shrine/ground.glb", 0.0)
+        hills: a.model_file("games/archer/models/shrine/land.glb", 0.0)
+        models: move models
+        guardian: a.model_file("games/archer/models/guardian.glb", 1.1)
+        hero: a.model_file("games/archer/models/maiden.glb", 0.0)
+        slime: a.model_file("games/archer/models/slime.glb", 0.0)
+        blue: a.model_file("games/archer/models/blue-reaper.glb", 0.0)
+        boss: a.model_file("games/archer/models/purple-reaper.glb", 0.0)
+        mark: a.mesh(render.MeshData.tube(1.0, 1.0, 0.02, 40))
+        dull: a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+        squelch: a.sound(render.SoundData.make(0.28, { t => (render.noise(500.0 - t * 900.0, t) * 0.7 + render.tone(150.0 - t * 220.0, t) * 0.6) * render.fade(0.06, t) * 0.7 }))
+        growl: a.sound(render.SoundData.make(1.4, { t => (render.tone(62.0 + render.tone(5.0, t) * 9.0, t) * 0.6 + render.noise(240.0, t) * 0.7) * std.num.min<f32>(t * 6.0, 1.0) * render.fade(0.35, t) * 0.8 }))
+        arrow: a.model_file("games/archer/models/arrow.glb", 0.0)
+        bolt: a.mesh(render.MeshData.ball(0.12, 10))
+        hot
+        step: a.sound(render.SoundData.make(0.07, { t => (render.noise(1900.0, t) * 0.4 + render.tone(420.0, t) * 0.6) * render.fade(0.009, t) * 0.35 }))
+        stretch: a.sound(render.SoundData.make(0.7, { t => render.noise(300.0 + t * 500.0, t) * (render.tone(17.0 + t * 20.0, t) * 0.5 + 0.5) * 0.22 * std.num.min<f32>(t * 8.0, 1.0) }))
+        full: a.sound(render.SoundData.make(0.2, { t => (render.tone(1320.0, t) + render.tone(1980.0, t) * 0.4) * render.fade(0.05, t) * 0.18 }))
+        pant: a.sound(render.SoundData.make(0.9, { t => render.noise(900.0 + render.tone(2.2, t) * 300.0, t) * render.tone(1.1, t).abs() * render.fade(0.4, t) * 0.3 }))
+        loose: a.sound(render.SoundData.make(0.5, { t => (render.tone(150.0, t) * 0.7 + render.tone(303.0, t) * 0.3 + render.noise(3500.0, t) * 0.4 * render.fade(0.02, t)) * render.fade(0.07, t) * 0.8 }))
+        thud: a.sound(render.SoundData.make(0.15, { t => (render.tone(170.0, t) + render.noise(1500.0, t) * 0.5) * render.fade(0.02, t) * 0.6 }))
+        clang: a.sound(render.SoundData.make(0.6, { t => (render.tone(820.0, t) * 0.4 + render.tone(1377.0, t) * 0.3 + render.tone(2210.0, t) * 0.2 + render.noise(5000.0, t) * 0.5 * render.fade(0.01, t)) * render.fade(0.08, t) * 0.6 }))
+        knock: a.sound(render.SoundData.make(0.12, { t => (render.tone(210.0, t) * 0.6 + render.noise(1800.0, t) * 0.4) * render.fade(0.02, t) * 0.6 }))
+        boom: a.sound(render.SoundData.make(1.1, { t => (render.noise(700.0, t) + render.tone(60.0 - t * 20.0, t)) * render.fade(0.16, t) * 0.9 }))
+        zap: a.sound(render.SoundData.make(0.35, { t => render.tone(900.0 - t * 1700.0, t) * render.fade(0.08, t) * 0.4 }))
+        hurt: a.sound(render.SoundData.make(0.3, { t => (render.tone(190.0 - t * 200.0, t) + render.noise(900.0, t) * 0.5) * render.fade(0.06, t) * 0.7 }))
+        swing: a.sound(render.SoundData.make(0.2, { t => render.noise(1200.0 + t * 6000.0, t) * render.tone(2.5, t) * 0.3 }))
+        dash: a.sound(render.SoundData.make(0.3, { t => render.noise(1000.0 + t * 5000.0, t) * render.fade(0.08, t) * 0.4 }))
+        land: a.sound(render.SoundData.make(0.16, { t => (render.tone(90.0, t) + render.noise(900.0, t) * 0.5) * render.fade(0.03, t) * 0.6 }))
+        heal: a.sound(render.SoundData.make(0.8, { t => (render.tone(784.0, t) + render.tone(1175.0, t) * 0.5) * render.fade(0.15, t) * 0.2 }))
+        gong: a.sound(render.SoundData.make(3.0, { t => (render.tone(98.0, t) + render.tone(147.3, t) * 0.6 + render.tone(233.0, t) * 0.4 + render.tone(371.0, t) * 0.2) * render.fade(0.6, t) * 0.4 }))
+        won: a.sound(render.SoundData.make(2.4, { t => tune([523.0f32, 587.0, 784.0, 880.0, 1047.0, 1175.0], 0.16, t) }))
+        lost: a.sound(render.SoundData.make(2.4, { t => tune([440.0f32, 415.0, 330.0, 311.0, 220.0], 0.3, t) }))
+    }
+}
+
+/// Notes one after another, each ringing on like a plucked string.
+priv fn tune(notes: [f32], gap: f32, t: f32) -> f32 {
+    let sum: f32 = 0.0
+    for n in 0..notes.len() {
+        let since = t - n.to_f32() * gap
+        if since >= 0.0 { sum += (render.tone(notes[n], since) + render.tone(notes[n] * 2.0, since) * 0.3) * render.fade(0.25, since) * 0.25 }
+    }
+    sum
+}
+
+/// Boards with a frame round them, as on a crate.
+priv fn planks(x: u64, y: u64) -> u32 {
+    let rim = x < 14 || x >= 114 || y < 14 || y >= 114
+    let gap = if rim { x == 14 || y == 14 || x == 113 || y == 113 } else { x % 20 == 14 }
+    let light = if gap { 60 } else { (if rim { 150 } else { 176 }) + (y * 7 + x * 31 + (y / 5) * (x % 7) * 13) % 17 }
+    let v = light.to_u32()
+    v << 16u32 | (v * 74 / 100) << 8u32 | v * 45 / 100
+}
+
+/// Which enemy.
+@derive(Copy, Eq, Show)
+pub enum Kind { Slime, Small, Blue, Boss }
+
+/// Its name in games/archer/things.json.
+priv fn Kind.name(k: Kind) -> str { match k { .Slime => "slime", .Small => "small-slime", .Blue => "blue-reaper", .Boss => "purple-reaper" } }
+
+/// How much room it needs, in metres.
+priv fn Kind.wide(k: Kind) -> f32 { match k { .Slime => 1.2, .Small => 0.7, .Blue => 1.0, .Boss => 1.6 } }
+
+/// How high it is.
+pub fn Kind.tall(k: Kind) -> f32 { match k { .Slime => 1.15, .Small => 0.6, .Blue => 1.95, .Boss => 3.0 } }
+
+/// An enemy. Slimes hop and slam, blue reapers throw fire from afar, and the purple one is the last.
+pub struct Foe {
+    pub id: engine.EntityId
+    pub kind: Kind
+    pub hp: f32
+    motion: engine.Motion
+    turn: f32
+    /// A number of its own, so that no two move alike.
+    seed: f32 = 0.0
+    /// Seconds until it can strike again.
+    wait: f32 = 1.0
+    /// Seconds into a strike, or below 0 when there is none.
+    strike: f32 = -1.0
+    /// Which strike of the purple reaper: 1 slam, 2 whirl, 3 call, 4 charge.
+    act: u64 = 0
+    /// This strike has hit her already.
+    landed: bool = false
+    /// When it last called for slimes.
+    called: f32 = -8.0
+    /// Seconds since it fell, or below 0 while it stands.
+    pub down: f32 = -1.0
+    flash: f32 = 0.0
+    /// Seconds the bar over its head still shows.
+    bar: f32 = 0.0
+    /// How fast her dash throws it back.
+    pub push: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// For slimes: how high the soft body stands, 1 at rest, how fast that changes and what it goes to.
+    shape: f32 = 1.0
+    swing: f32 = 0.0
+    aim_shape: f32 = 1.0
+    /// Seconds in the air, or below 0.
+    air: f32 = -1.0
+    run: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Where the jump will end.
+    aim: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// An arrow in the air or stuck in something that does not move.
+@derive(Copy)
+pub struct Arrow { at: math.Vec3, vel: math.Vec3, harm: f32, strong: bool = false, stuck: bool = false, age: f32 = 0.0 }
+
+/// Fire from a reaper. It turns after her by up to `seek` radians a second.
+@derive(Copy)
+struct Bolt { at: math.Vec3, vel: math.Vec3, seek: f32 = 0.0, color: u32 = 0x35c8ff, age: f32 = 0.0 }
+
+@derive(Copy, Eq, Show)
+pub enum Stage { Title, Playing, Lost, Won }
+
+pub struct Game {
+    pub art: Art
+    texts: Vec<str>
+    problem: str = ""
+    pub world: engine.World = engine.World.new()
+    me: Option<engine.EntityId> = Option.None
+    paths: engine.Paths
+    home: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    shrine: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    spawns: Vec<math.Vec3> = []
+    pub stage: Stage = .Title
+    pub wave: u64 = 1
+    /// Seconds until the wave begins, while there is nobody left.
+    rest: f32 = 3.0
+    /// How many of this wave are still to come.
+    coming: u64 = 0
+    next: f32 = 0.0
+    pub hp: f32 = 100.0
+    pub score: u64 = 0
+    pub foes: Vec<Foe> = []
+    pub arrows: Vec<Arrow> = []
+    bolts: Vec<Bolt> = []
+    legs: engine.Motion = engine.Motion { clip: "Idle", before: "Idle" }
+    arms: engine.Motion = engine.Motion { clip: "Aim", before: "Aim" }
+    /// What is left for running, from 0 to 100.
+    pub stamina: f32 = 100.0
+    /// Out of breath: she has to rest a little before she can run again.
+    pub winded: bool = false
+    /// Seconds until stamina starts to come back.
+    breath: f32 = 0.0
+    /// Seconds into a shot without aiming, or below 0.
+    quick: f32 = -1.0
+    /// Seconds for which a click still counts, so that one made a little early is not lost.
+    want: f32 = 0.0
+    /// The shooting button was down in the last step, and whether that began in this game.
+    was: bool = true
+    armed: bool = false
+    /// Seconds the bow has been drawn while aiming, or below 0 while it is down.
+    pub drawn: f32 = -1.0
+    /// Seconds left of letting go.
+    after: f32 = 0.0
+    dash: f32 = 0.0
+    dash_wait: f32 = 0.0
+    dash_x: f32 = 0.0
+    dash_z: f32 = 0.0
+    hurt: f32 = 0.0
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.12
+    turn: f32 = 3.14159
+    free: f32 = 1.0
+    /// How close the camera is because of aiming, from 0 to 1.
+    zoom: f32 = 0.0
+    shake: f32 = 0.0
+    walked: f32 = 0.0
+    time: f32 = 0.0
+    over: f32 = 0.0
+    parts: render.Particles
+    rng: engine.Rng = engine.Rng.new(99)
+    pub menu: render.GameMenu
+    pad: bool = false
+}
+
+@derive(std.Json)
+struct Save { wave: u64, score: u64, hp: f32 }
+
+pub fn Game.new(move art: Art, move parts: render.Particles, move texts: Vec<str>, move menu: render.GameMenu) -> Game {
+    let g = Game { art: move art, parts: move parts, texts: move texts, menu: move menu, paths: engine.Paths.new(engine.World.new(), 1.0, 1.0, 0.0) }
+    g.build() catch { engine.BadLevel { why } => { g.problem = move why } }
+    move g
+}
+
+fn Game.build(mut g: Game) fails { engine.BadLevel } {
+    let w = g.art.names.build(g.texts[1], g.texts[0])?
+    let starts = w.of_kind("start")
+    if starts.len() != 1 { fail engine.BadLevel { why: "There must be exactly one \"start\"." } }
+    for id in w.of_kind("spawn") { g.spawns.push(w.get(id).pos) }
+    if g.spawns.len() == 0 { fail engine.BadLevel { why: "There must be a \"spawn\", where enemies come from." } }
+    for id in w.of_kind("shrine") { g.shrine = w.get(id).pos }
+    g.me = .Some(starts[0])
+    g.home = w.get(starts[0]).pos
+    w.gravity = 16.0
+    g.paths = engine.Paths.new(w, 22.0, 0.5, 0.75)
+    g.world = move w
+}
+
+/// From the first wave, or from the start of another one.
+pub fn Game.begin(mut g: Game, wave: u64, score: u64, hp: f32) {
+    let menu = g.menu.clone()
+    g.parts.clear()
+    g = Game.new(g.art.clone(), g.parts.clone(), g.texts.clone(), move menu)
+    g.stage = .Playing
+    g.wave = wave
+    g.score = score
+    g.hp = hp
+}
+
+/// Starts a level that is not from the file.
+pub fn Game.try_level(mut g: Game, text: str) {
+    g.texts[1] = text.clone()
+    g.begin(1, 0, FULL)
+}
+
+/// Shows a world as it is, with nobody in it but her. For tools that make levels.
+pub fn Game.look_at(mut g: Game, world: engine.World) {
+    g.world = world.clone()
+    let starts = g.world.of_kind("start")
+    g.me = if starts.len() > 0 { .Some(starts[0]) } else { .None }
+    if starts.len() > 0 { g.turn = g.world.get(starts[0]).turn }
+}
+
+/// The kinds that this game draws as models, and how far each is turned.
+pub fn Art.shown(a: Art) -> Vec<(str, render.ModelId, f32)> {
+    let out: Vec<(str, render.ModelId, f32)> = [("guardian", a.guardian, 0.0), ("start", a.hero, 0.0)]
+    for (kind, model) in a.models {
+        out.push((kind.clone(), model, 0.0))
+        if kind == "wall" { out.push(("side-wall", model, SIDEWAYS)) }
+    }
+    move out
+}
+
+pub fn Game.feet(g: Game) -> math.Vec3 {
+    let .Some(me) = g.me else { return math.Vec3.ZERO }
+    g.world.get(me).pos
+}
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn high(at: math.Vec3, y: f32) -> math.Vec3 { v(at.x, at.y + y, at.z) }
+
+/// Turns `from` towards `to`, in radians, the short way round.
+priv fn turned(from: f32, to: f32, part: f32) -> f32 {
+    let (s, c) = std.f32.sin_cos(to - from)
+    from + std.f32.atan2(s, c) * part
+}
+
+/// How loud something is from here, and on which side.
+priv fn Game.sound(g: Game, mut a: render.Audio, id: render.SoundId, at: math.Vec3, volume: f32, pitch: f32) {
+    let d = at.sub(g.feet())
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let side = (d.x * c - d.z * s) / std.num.max<f32>(d.length(), 1.0)
+    a.play_as(id, volume / (1.0 + d.length() * 0.1), pitch, side * 0.6)
+}
+
+pub fn update(mut g: Game, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host, physics.Solver } {
+    let menu_was = g.menu.open
+    match g.menu.update(i) {
+        .Nothing => {}
+        .Save { slot } => if g.stage is .Playing {
+            g.menu.save(slot, "Wave ${g.wave}, ${g.score} points", std.json.encode(Save { wave: g.wave, score: g.score, hp: g.hp }))
+        } else { g.menu.say("Start a game before saving") }
+        .Load { slot } => g.load(slot)
+        .Restart => g.begin(1, 0, FULL)
+        .Quit => return .Quit
+    }
+    a.use(g.menu.settings)
+    for n in 0..g.texts.len() {
+        if i.new_text(n) is .Some(text) {
+            g.texts[n] = move text
+            g.begin(g.wave, g.score, g.hp)
+        }
+    }
+    if g.menu.open || g.me is .None { return .Continue }
+    // A click starts the game, whatever it does while playing.
+    let begins = i.pressed(.Enter) || i.pressed(.PadA) || i.mouse_hit
+    let i = g.menu.controls.translate(i)
+    if menu_was {
+        // The click that closed the menu is not a shot.
+        g.was = true
+        g.armed = false
+        return .Continue
+    }
+    g.pad = i.pad
+    g.time += engine.STEP
+    let go = begins
+    if g.stage is .Title {
+        g.yaw += 0.0025
+        g.legs.step(1.0)
+        g.fall_leaves()
+        g.parts.step()
+        physics.step(mut g.world)
+        if go { g.begin(1, 0, FULL) }
+        g.look()
+        return .Continue
+    }
+    if !(g.stage is .Playing) {
+        g.over += engine.STEP
+        if g.over > 1.5 && go {
+            // After a defeat the same wave can be tried again.
+            if g.stage is .Lost { g.begin(g.wave, g.score / 2, FULL) } else { g.begin(1, 0, FULL) }
+            return .Continue
+        }
+    }
+    // The names are for the profiler, which F3 shows.
+    render.part("Archer")
+    g.hero(i, mut a)
+    render.part("Enemies")
+    for n in 0..g.foes.len() { g.think(n, mut a) }
+    render.part("Physics")
+    physics.step(mut g.world)
+    render.part("Arrows and the rest")
+    g.after_step(mut a)
+    g.fly(mut a)
+    g.waves(mut a)
+    g.fall_leaves()
+    g.parts.step()
+    g.look()
+    .Continue
+}
+
+fn Game.load(mut g: Game, slot: u64) needs { render.Host } {
+    for spare in [false, true] {
+        let .Some(text) = g.menu.load(slot, spare) else { continue }
+        let read: Option<Save> = { .Some(std.json.decode<Save>(text)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(s) = read else { continue }
+        if s.wave == 0 || s.wave > WAVES || !(s.hp > 0.0) { continue }
+        g.begin(s.wave, s.score, std.num.min<f32>(s.hp, FULL))
+        g.menu.say("Loaded")
+        return
+    }
+    g.menu.say("There is no saved game here")
+}
+
+/// The way the camera looks.
+pub fn Game.ahead(g: Game) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let (ps, pc) = std.f32.sin_cos(g.pitch)
+    v(0.0 - s * pc, 0.0 - ps, 0.0 - c * pc)
+}
+
+/// The point over her shoulder that the camera looks past.
+priv fn Game.shoulder(g: Game) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let side = 0.5 + g.zoom * 0.35
+    high(g.feet(), 1.45).add(v(c * side, 0.0, 0.0 - s * side))
+}
+
+priv fn Game.back(g: Game) -> f32 { 3.4 - g.zoom * 1.1 }
+
+/// Keeps the camera on this side of walls.
+fn Game.look(mut g: Game) needs { physics.Solver } {
+    let from = g.shoulder()
+    let to = from.sub(g.ahead().scale(g.back() + 0.3))
+    g.free = physics.clear_way(g.world, from, to, g.me)
+    g.shake = g.shake * 0.88
+}
+
+/// What the player can change keys for.
+pub fn controls() -> Vec<engine.Control> {
+    [
+        engine.Control.new("Forwards", .Char('w'), .PadUp), engine.Control.new("Left", .Char('a'), .PadLeft)
+        engine.Control.new("Backwards", .Char('s'), .PadDown), engine.Control.new("Right", .Char('d'), .PadRight)
+        engine.Control.new("Shoot", .MouseLeft, .PadRightTrigger), engine.Control.new("Aim and draw", .MouseRight, .PadLeftTrigger)
+        engine.Control.new("Run", .Shift, .PadLeftBumper), engine.Control.new("Jump", .Space, .PadA), engine.Control.new("Dash", .Char('c'), .PadB)
+    ]
+}
+
+/// Everything the player does.
+fn Game.hero(mut g: Game, i: engine.Input, mut a: render.Audio) needs { physics.Solver } {
+    let .Some(me) = g.me else { return }
+    let alive = g.stage is .Playing
+    let fast = g.menu.settings.look_speed
+    let up = if g.menu.settings.flip_look { 0.0 - fast } else { fast }
+    // Slower while aiming, for a steady hand.
+    let calm = 1.0 - g.zoom * 0.45
+    g.yaw -= (i.look_x * 0.045 + i.mouse_dx * 0.0026) * fast * calm
+    g.pitch += (i.look_y * 0.03 + i.mouse_dy * 0.0024) * up * calm
+    g.pitch = std.num.clamp<f32>(g.pitch, -0.75, 0.9)
+
+    let grounded = g.world.get(me).grounded
+    let (x, y) = if alive { i.walk() } else { (0.0f32, 0.0f32) }
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let push = std.num.min<f32>(std.f32.sqrt(x * x + y * y), 1.0)
+    let (wx, wz) = (c * x + s * y, c * y - s * x)
+
+    // The bow.
+    let pull = alive && (i.mouse_down || i.right_trigger > 0.4)
+    let aiming = alive && (i.mouse_right || i.left_trigger > 0.4) && g.dash <= 0.0
+    if g.after > 0.0 { g.after -= engine.STEP }
+    if g.want > 0.0 { g.want -= engine.STEP }
+    if alive && (i.mouse_hit || (pull && !g.was)) {
+        g.want = 0.35
+        g.armed = true
+    }
+    if !pull { g.armed = false }
+    g.was = pull
+    if g.dash > 0.0 || !alive {
+        g.drawn = -1.0
+        g.quick = -1.0
+        g.after = 0.0
+        g.want = 0.0
+    }
+    if g.quick >= 0.0 {
+        g.quick += engine.STEP
+        if g.quick >= NOCK {
+            g.quick = -1.0
+            g.shoot(.None, mut a)
+        }
+    } else if g.drawn >= 0.0 {
+        let before = g.drawn
+        g.drawn += engine.STEP
+        if before < DRAWN && g.drawn >= DRAWN {
+            a.play(g.art.full)
+            a.rumble(0.25, 0.06)
+        }
+        if g.want > 0.0 && g.drawn > 0.2 {
+            let power = std.num.min<f32>(g.drawn / DRAWN, 1.0)
+            g.drawn = -1.0
+            g.want = 0.0
+            g.shoot(.Some(power), mut a)
+        } else if !aiming {
+            // Letting go of the aim puts the arrow back.
+            g.drawn = -1.0
+        }
+    } else if aiming && g.after <= 0.15 {
+        g.drawn = 0.0
+        g.arms = engine.Motion.new(if g.after > 0.0 { "Aim" } else { "Idle" })
+        g.arms.play_once("Draw", 0.45)
+        a.play(g.art.stretch)
+    } else if !aiming && g.dash <= 0.0 && g.after <= 0.0 && (g.want > 0.0 || g.armed) {
+        g.quick = 0.0
+        g.want = 0.0
+        g.arms = engine.Motion.new("Aim")
+        g.arms.play_once("Draw", 0.45)
+    }
+    let aims = g.aims()
+    let steady = g.drawn >= 0.0 || (aiming && g.after > 0.0)
+    g.zoom += ((if steady { 1.0f32 } else { 0.0 }) - g.zoom) * 0.14
+
+    // A dash is quick, and nothing can hit her during it.
+    if g.dash_wait > 0.0 { g.dash_wait -= engine.STEP }
+    if g.dash > 0.0 { g.dash -= engine.STEP }
+    if alive && g.dash_wait <= 0.0 && (i.pressed(.Char('c')) || i.pressed(.PadB)) {
+        g.dash = 0.22
+        g.dash_wait = 0.9
+        let k = if push > 0.1 { 1.0 / std.f32.sqrt(wx * wx + wz * wz) } else { 0.0 }
+        g.dash_x = if push > 0.1 { wx * k } else { std.f32.sin(g.turn) }
+        g.dash_z = if push > 0.1 { wz * k } else { std.f32.cos(g.turn) }
+        g.parts.add(high(g.feet(), 0.1), render.Burst.dust())
+        a.play(g.art.dash)
+        g.throw_back()
+    }
+
+    // Running uses up stamina, and it comes back after a short breath.
+    let runs = alive && !aims && g.dash <= 0.0 && push >= 0.6 && !g.winded && (i.down(.Shift) || i.down(.PadLeftBumper))
+    if runs {
+        g.stamina -= FULL / RUNS * engine.STEP
+        g.breath = 0.6
+        if g.stamina <= 0.0 {
+            g.stamina = 0.0
+            g.winded = true
+            a.play(g.art.pant)
+        }
+    } else if g.breath > 0.0 {
+        g.breath -= engine.STEP
+    } else {
+        g.stamina = std.num.min<f32>(g.stamina + FULL / RESTS * engine.STEP, FULL)
+        if g.stamina >= 30.0 { g.winded = false }
+    }
+    let speed = if push < 0.1 { 0.0 } else if steady { AIMING } else if aims { QUICK } else if push < 0.6 { WALK } else if runs { RUN } else { JOG }
+    let jump = alive && grounded && !aims && (i.pressed(.Space) || i.pressed(.PadA))
+    let to = if g.dash > 0.0 { std.f32.atan2(g.dash_x, g.dash_z) } else if aims { g.yaw + 3.1415927 } else if speed > 0.0 { std.f32.atan2(wx, wz) } else { g.turn }
+    g.turn = turned(g.turn, to, if aims { 0.35 } else { 0.2 })
+    let k = if speed > 0.0 { speed / push } else { 0.0 }
+    let (vx, vz) = if g.dash > 0.0 { (g.dash_x * DASH, g.dash_z * DASH) } else { (wx * k, wz * k) }
+    let turn = g.turn
+    g.world.edit(me, { mut e =>
+        e.vel = v(vx, if jump { JUMP } else { e.vel.y }, vz)
+        e.turn = turn
+    })
+
+    // Which movements the legs and the arms make.
+    if jump {
+        g.legs.play_once("Jump", 0.9)
+        a.play(g.art.dash)
+    } else if grounded && g.legs.clip == "Jump" && g.legs.time > 0.2 {
+        g.legs.stop()
+    }
+    if alive {
+        let name = if g.dash > 0.0 { "Run" } else if aims {
+            if speed == 0.0 { "Aim" } else if y.abs() >= x.abs() { if y < 0.0 { "AimWalk" } else { "AimBack" } } else if x < 0.0 { "AimLeft" } else { "AimRight" }
+        } else if speed == 0.0 { "Idle" } else if speed < 2.0 { "Walk" } else { "Run" }
+        if aims && g.legs.clip != "Hurt" { g.legs.stop() }
+        g.legs.play(name)
+    }
+    g.arms.play("Aim")
+    // The feet keep up with the ground.
+    g.legs.step(if g.dash > 0.0 { 1.8 } else if g.legs.clip == "Run" { speed / STRIDE } else if aims && speed > 0.0 { speed / AIMING } else { 1.0 })
+    g.arms.step(if g.quick >= 0.0 { 2.4 } else { 1.0 })
+    if grounded && (speed > 0.0 || g.dash > 0.0) {
+        g.walked += (if g.dash > 0.0 { DASH } else { speed }) * engine.STEP
+        if g.walked > (if speed < 2.0 { 0.72 } else { 1.36 }) {
+            g.walked = 0.0
+            a.play_as(g.art.step, 0.6, g.rng.range(0.9, 1.1), 0.0)
+            if speed > JOG {
+                let b = render.Burst.dust()
+                b.count = 3
+                b.opacity = 0.2
+                g.parts.add(high(g.feet(), 0.05), b)
+            }
+        }
+    }
+    if g.hurt > 0.0 { g.hurt -= engine.STEP }
+
+    // The guardian heals whoever stands beside it.
+    let near = g.feet().sub(g.shrine).length()
+    if alive && near < 2.4 && g.hp < FULL {
+        g.hp = std.num.min<f32>(g.hp + 7.0 * engine.STEP, FULL)
+        if (g.time * 60.0).to_u64() % 9 == 0 {
+            g.parts.add(g.feet(), render.Burst { count: 2, color: 0x7dffb0, speed: 0.4, push: v(0.0, 1.2, 0.0), seconds: 0.9, size: 0.06, grow: 0.4, spread: 0.4, glows: true })
+        }
+        if (g.time * 60.0).to_u64() % 70 == 0 { a.play(g.art.heal) }
+    }
+}
+
+/// Her dash clears the room around her. The purple reaper hardly moves.
+fn Game.throw_back(mut g: Game) {
+    let me = g.feet()
+    let hit = false
+    for n in 0..g.foes.len() {
+        if g.foes[n].down >= 0.0 { continue }
+        let d = g.world.get(g.foes[n].id).pos.sub(me)
+        let way = v(d.x, 0.0, d.z)
+        if way.length() > 1.9 + g.foes[n].kind.wide() * 0.5 { continue }
+        let out = if way.length() > 0.05 { way.normalize_or_zero() } else { v(1.0, 0.0, 0.0) }
+        if g.foes[n].kind == .Boss {
+            g.foes[n].push = out.scale(4.0)
+        } else {
+            g.foes[n].push = out.scale(15.0)
+            g.foes[n].strike = -1.0
+            g.foes[n].air = -1.0
+            g.foes[n].aim_shape = 1.0
+            g.foes[n].swing = -6.0
+            g.foes[n].wait = std.num.max<f32>(g.foes[n].wait, 0.9)
+            g.foes[n].motion.stop()
+            if g.foes[n].kind == .Blue { g.foes[n].motion.play_once("Hurt", 0.45) }
+        }
+        hit = true
+    }
+    if hit { g.parts.add(high(me, 0.7), render.Burst { count: 26, color: 0xfff0c8, speed: 7.0, seconds: 0.3, size: 0.09, grow: 0.3, drag: 3.0, spread: 0.3, glows: true }) }
+}
+
+/// Whether her arms are busy with the bow.
+priv fn Game.aims(g: Game) -> bool { g.drawn >= 0.0 || g.quick >= 0.0 || g.after > 0.0 }
+
+/// Where an arrow leaves the bow.
+priv fn Game.bow(g: Game) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    high(g.feet(), 1.36).add(g.ahead().scale(0.5)).add(v(c * 0.02, 0.0, 0.0 - s * 0.02))
+}
+
+/// Lets an arrow go to where the middle of the view points. `drawn` is how far the bow was drawn while
+/// aiming, from 0 to 1, or `.None` for a quick shot.
+fn Game.shoot(mut g: Game, drawn: Option<f32>, mut a: render.Audio) needs { physics.Solver } {
+    let power = match drawn { .Some(p) => p, .None => 0.0 }
+    let strong = power >= 1.0
+    let eye = g.lens()
+    let end = eye.add(g.ahead().scale(90.0))
+    let aim = match physics.look(g.world, eye.add(g.ahead().scale(g.back())), end, g.me) { .Some(s) => s.at, .None => end }
+    let from = g.bow()
+    let speed = 30.0 + 22.0 * power
+    let far = aim.sub(from).length()
+    // Aims a little higher for things further away, as an archer does.
+    let drop = 4.5 * (far / speed) * (far / speed)
+    let way = v(aim.x - from.x, aim.y - from.y + std.num.min<f32>(drop, 2.0), aim.z - from.z).normalize_or_zero()
+    g.arrows.push(Arrow { at: from, vel: way.scale(speed), harm: 22.0 + 58.0 * power, strong })
+    if g.arrows.len() > 60 { g.arrows = g.arrows[1..g.arrows.len()].to_vec() }
+    g.arms.play_once("Shoot", 0.5)
+    g.after = if drawn is .None { 0.3 } else { 0.45 }
+    a.play_as(g.art.loose, if strong { 1.0 } else { 0.7 }, 1.15 - power * 0.3, 0.0)
+    a.rumble(0.15 + 0.4 * power, 0.08)
+    if strong { g.shake = 0.03 }
+}
+
+/// Whether nothing is between her and a place.
+pub fn Game.clear_shot(g: Game, at: math.Vec3) -> bool needs { physics.Solver } {
+    match physics.look(g.world, high(g.feet(), 1.3), at, g.me) { .Some(s) => s.far > 0.85, .None => true }
+}
+
+/// Where the camera stands.
+pub fn Game.lens(g: Game) -> math.Vec3 { g.shoulder().sub(g.ahead().scale(std.num.max<f32>(g.free * (g.back() + 0.3) - 0.3, 0.35))) }
+
+fn Game.wound(mut g: Game, harm: f32, mut a: render.Audio) {
+    if !(g.stage is .Playing) || g.dash > 0.0 { return }
+    g.hp -= harm
+    g.hurt = 0.5
+    g.shake = 0.12
+    a.play(g.art.hurt)
+    a.rumble(0.8, 0.2)
+    if g.hp <= 0.0 {
+        g.hp = 0.0
+        g.stage = .Lost
+        g.over = 0.0
+        g.legs.play_once("Die", 1000.0)
+        a.play(g.art.lost)
+    } else if !g.aims() {
+        g.legs.play_once("Hurt", 0.4)
+    }
+}
+
+/// The nearer of the enemies fight, and the others wait a few steps away for their turn. Returns how many
+/// are closer to her than this one.
+priv fn Game.rank(g: Game, n: u64) -> u64 {
+    let me = g.feet()
+    let far = g.world.get(g.foes[n].id).pos.sub(me).length()
+    let nearer: u64 = 0
+    for m in 0..g.foes.len() {
+        if m == n || g.foes[m].down >= 0.0 || g.foes[m].kind == .Blue { continue }
+        if g.world.get(g.foes[m].id).pos.sub(me).length() < far { nearer += 1 }
+    }
+    nearer
+}
+
+/// How many are in the middle of an attack.
+priv fn Game.busy(g: Game) -> u64 {
+    let busy: u64 = 0
+    for o in g.foes { if o.strike >= 0.0 { busy += 1 } }
+    busy
+}
+
+/// The direction to go to reach her: straight when nothing is in between, else round the walls.
+priv fn Game.toward(g: Game, at: math.Vec3, sees: bool) -> math.Vec3 {
+    let me = g.feet()
+    let d = v(me.x - at.x, 0.0, me.z - at.z)
+    if sees && d.length() < 6.0 { return d.normalize_or_zero() }
+    match g.paths.way(at) { .Some(way) => way, .None => d.normalize_or_zero() }
+}
+
+/// What one enemy does in this step.
+fn Game.think(mut g: Game, n: u64, mut a: render.Audio) needs { physics.Solver } {
+    let id = g.foes[n].id
+    let kind = g.foes[n].kind
+    let at = g.world.get(id).pos
+    g.foes[n].motion.step(1.0)
+    if g.foes[n].flash > 0.0 { g.foes[n].flash -= engine.STEP }
+    if g.foes[n].bar > 0.0 { g.foes[n].bar -= engine.STEP }
+    // Soft bodies swing back to their shape like a spring.
+    let shape = g.foes[n].shape
+    g.foes[n].swing += ((g.foes[n].aim_shape - shape) * 210.0 - g.foes[n].swing * 13.0) * engine.STEP
+    g.foes[n].shape = std.num.clamp<f32>(shape + g.foes[n].swing * engine.STEP, 0.35, 1.7)
+    if g.foes[n].down >= 0.0 {
+        g.foes[n].down += engine.STEP
+        g.world.edit(id, { mut e => e.vel = v(0.0, e.vel.y, 0.0) })
+        return
+    }
+    // Thrown back by her dash.
+    let push = g.foes[n].push
+    if push.length() > 1.2 {
+        g.foes[n].push = push.scale(0.9)
+        g.world.edit(id, { mut e => e.vel = v(push.x, e.vel.y, push.z) })
+        return
+    }
+    let me = g.feet()
+    let d = v(me.x - at.x, 0.0, me.z - at.z)
+    let far = d.length()
+    let sees = far < 26.0 && physics.clear_way(g.world, high(at, 0.8), high(me, 1.2), .Some(id)) > (far - 0.7) / std.num.max<f32>(far, 0.8)
+    g.foes[n].wait -= engine.STEP
+    let go = match kind {
+        .Slime | .Small => {
+            g.hop(n, at, d, far, sees, mut a)
+            return
+        }
+        .Blue => g.haunt(n, at, d, far, sees, mut a)
+        .Boss => g.reap(n, at, d, far, sees, mut a)
+    }
+    // They keep out of each other's way, and hers.
+    for m in 0..g.foes.len() {
+        if m == n || g.foes[m].down >= 0.0 { continue }
+        let o = at.sub(g.world.get(g.foes[m].id).pos)
+        let gap = std.f32.sqrt(o.x * o.x + o.z * o.z)
+        let room = 0.5 + kind.wide() * 0.5 + g.foes[m].kind.wide() * 0.5
+        if gap < room && gap > 0.001 { go = go.add(v(o.x / gap, 0.0, o.z / gap).scale((room - gap) * 4.0)) }
+    }
+    let turn = g.foes[n].turn
+    g.world.edit(id, { mut e =>
+        e.vel = v(go.x, e.vel.y, go.z)
+        e.turn = turn
+    })
+}
+
+/// A slime: it gathers itself, hops, and slams down on her when she is near.
+fn Game.hop(mut g: Game, n: u64, at: math.Vec3, d: math.Vec3, far: f32, sees: bool, mut a: render.Audio) {
+    let id = g.foes[n].id
+    let small = g.foes[n].kind == .Small
+    let ground = g.world.get(id).grounded
+    let jump = v(0.0, 0.0, 0.0)
+    if g.foes[n].air >= 0.0 {
+        g.foes[n].air += engine.STEP
+        g.foes[n].aim_shape = if g.foes[n].air < 0.3 { 1.22 } else { 1.08 }
+        if g.foes[n].air > 0.12 && ground {
+            // Down again.
+            g.foes[n].air = -1.0
+            g.foes[n].aim_shape = 1.0
+            g.foes[n].run = math.Vec3.ZERO
+            let slam = g.foes[n].strike >= 0.0
+            g.foes[n].swing = if slam { -9.5 } else { -5.0 }
+            g.foes[n].strike = -1.0
+            g.foes[n].wait = if slam { g.rng.range(0.8, 1.3) } else { g.rng.range(0.12, 0.34) }
+            g.sound(mut a, g.art.squelch, at, if slam { 1.0 } else { 0.45 }, if small { 1.5 } else { 1.0 })
+            g.parts.add(high(at, 0.1), render.Burst { count: if slam { 22 } else { 5 }, color: 0x5fe07a, speed: if slam { 3.4 } else { 1.5 }, push: v(0.0, 1.6, 0.0), seconds: 0.5, size: 0.08, grow: 0.5, fall: 9.0, spread: 0.3, opacity: 0.9 })
+            let reach: f32 = if small { 1.05 } else { 1.65 }
+            if slam && far < reach && (g.feet().y - at.y).abs() < 0.8 { g.wound(if small { 6.0 } else { 12.0 }, mut a) }
+        }
+    } else if g.stage is .Playing {
+        g.foes[n].aim_shape = if g.foes[n].wait < 0.16 { 0.72 } else { 1.0 + std.f32.sin(g.time * 5.0 + g.foes[n].seed) * 0.05 }
+        if g.foes[n].wait <= 0.0 && ground {
+            let rank = g.rank(n)
+            let near: f32 = if small { 2.4 } else { 3.3 }
+            if sees && far < near && g.busy() < 2 {
+                // High up, and down where she stands now.
+                g.foes[n].strike = 0.0
+                let long = d.scale(1.0 / 0.79)
+                g.foes[n].run = if long.length() > 4.6 { long.normalize_or_zero().scale(4.6) } else { long }
+                g.foes[n].aim = v(at.x, 0.0, at.z).add(g.foes[n].run.scale(0.79))
+                jump = v(0.0, 6.3, 0.0)
+            } else {
+                let way = g.toward(at, sees)
+                let speed: f32 = if small { 4.6 } else { 4.0 }
+                if rank >= 2 && sees && far < 5.0 {
+                    // Not its turn: it moves round her instead of closing in.
+                    let side: f32 = if g.foes[n].seed > 3.0 { 1.0 } else { -1.0 }
+                    let round = v(d.z * side, 0.0, 0.0 - d.x * side).normalize_or_zero()
+                    way = round.sub(d.normalize_or_zero().scale(if far < 3.8 { 0.8 } else { 0.0 })).normalize_or_zero()
+                    speed = 2.6
+                }
+                g.foes[n].run = way.scale(speed)
+                jump = v(0.0, 3.5, 0.0)
+            }
+            g.foes[n].air = 0.0
+        }
+    }
+    let run = if g.foes[n].air >= 0.0 { g.foes[n].run } else { math.Vec3.ZERO }
+    // Softly out of the way of others on the ground.
+    for m in 0..g.foes.len() {
+        if m == n || g.foes[m].down >= 0.0 { continue }
+        let o = at.sub(g.world.get(g.foes[m].id).pos)
+        let gap = std.f32.sqrt(o.x * o.x + o.z * o.z)
+        let room = 0.2 + g.foes[n].kind.wide() * 0.5 + g.foes[m].kind.wide() * 0.5
+        if gap < room && gap > 0.001 { run = run.add(v(o.x / gap, 0.0, o.z / gap).scale((room - gap) * 3.0)) }
+    }
+    let face = if far < 6.0 && sees { std.f32.atan2(d.x, d.z) } else if g.foes[n].run.length() > 0.5 { std.f32.atan2(g.foes[n].run.x, g.foes[n].run.z) } else { g.foes[n].turn }
+    g.foes[n].turn = turned(g.foes[n].turn, face, 0.12)
+    let turn = g.foes[n].turn
+    g.world.edit(id, { mut e =>
+        e.vel = v(run.x, if jump.y > 0.0 { jump.y } else { e.vel.y }, run.z)
+        e.turn = turn
+    })
+}
+
+/// A blue reaper: it glides about at a distance and throws fire from its lantern that follows her a little.
+fn Game.haunt(mut g: Game, n: u64, at: math.Vec3, d: math.Vec3, far: f32, sees: bool, mut a: render.Audio) -> math.Vec3 {
+    let go = math.Vec3.ZERO
+    let ahead = d.normalize_or_zero()
+    if g.foes[n].strike >= 0.0 {
+        let before = g.foes[n].strike
+        g.foes[n].strike += engine.STEP
+        if before < 0.52 && g.foes[n].strike >= 0.52 {
+            let from = high(at, 1.35).add(ahead.scale(0.7))
+            let aim = high(g.feet(), 1.0).sub(from).normalize_or_zero()
+            // From wave 4 on, three at once.
+            let fan: Vec<f32> = if g.wave >= 4 { [-0.32f32, 0.0, 0.32] } else { [0.0f32] }
+            for k in fan {
+                let (s, c) = std.f32.sin_cos(k)
+                let way = v(aim.x * c + aim.z * s, aim.y, aim.z * c - aim.x * s)
+                if g.bolts.len() < 40 { g.bolts.push(Bolt { at: from, vel: way.scale(7.5), seek: if k == 0.0 { 1.5 } else { 0.6 } }) }
+            }
+            g.sound(mut a, g.art.zap, at, 0.8, 0.8)
+        }
+        if g.foes[n].strike > 1.1 { g.foes[n].strike = -1.0 }
+    } else if g.stage is .Playing {
+        if sees && far < 13.0 {
+            if g.foes[n].wait <= 0.0 && g.busy() < 3 {
+                g.foes[n].strike = 0.0
+                g.foes[n].wait = g.rng.range(2.6, 3.8)
+                g.foes[n].motion.play_once("Cast", 1.1)
+            }
+            let side = std.f32.sin(g.time * 0.7 + g.foes[n].seed)
+            go = v(ahead.z, 0.0, 0.0 - ahead.x).scale(side * 1.7)
+            if far < 6.0 { go = go.sub(ahead.scale(2.4)) } else if far > 10.0 { go = go.add(ahead.scale(1.6)) }
+        } else { go = g.toward(at, sees).scale(2.7) }
+        g.foes[n].motion.play(if go.length() > 1.9 { "Glide" } else { "Idle" })
+    }
+    let face = if sees { std.f32.atan2(d.x, d.z) } else if go.length() > 0.4 { std.f32.atan2(go.x, go.z) } else { g.foes[n].turn }
+    g.foes[n].turn = turned(g.foes[n].turn, face, 0.1)
+    // It leaves a little cold fire behind.
+    if (g.time * 60.0).to_u64() % 7 == n % 7 { g.parts.add(high(at, 0.35), render.Burst { count: 1, color: 0x35d6ff, speed: 0.3, push: v(0.0, 0.5, 0.0), seconds: 0.7, size: 0.13, grow: 0.2, opacity: 0.5, spread: 0.25, glows: true }) }
+    go
+}
+
+/// The purple reaper: slams its scythe down, whirls it round, charges, and calls slimes.
+fn Game.reap(mut g: Game, n: u64, at: math.Vec3, d: math.Vec3, far: f32, sees: bool, mut a: render.Audio) -> math.Vec3 {
+    let go = math.Vec3.ZERO
+    let ahead = d.normalize_or_zero()
+    // Below half its strength it grows wild.
+    let wild = g.foes[n].hp < full_hp(.Boss, g.wave) * 0.5
+    let steer: f32 = 0.09
+    if g.foes[n].strike >= 0.0 {
+        let before = g.foes[n].strike
+        g.foes[n].strike += engine.STEP
+        let now = g.foes[n].strike
+        let (s, c) = std.f32.sin_cos(g.foes[n].turn)
+        let level = g.feet().y - at.y < 0.9
+        match g.foes[n].act {
+            1 => {
+                if now > 0.62 { steer = 0.0 }
+                if before < 0.84 && now >= 0.84 {
+                    let hit = at.add(v(s * 1.9, 0.0, c * 1.9))
+                    g.parts.add(high(hit, 0.1), render.Burst { count: 30, color: 0xb9ada0, speed: 4.5, push: v(0.0, 1.0, 0.0), seconds: 0.8, size: 0.2, grow: 2.4, opacity: 0.45, drag: 3.0, spread: 0.4 })
+                    g.parts.add(high(hit, 0.1), render.Burst { count: 24, color: 0xc060ff, speed: 6.0, seconds: 0.5, size: 0.08, grow: 0.3, fall: 6.0, glows: true })
+                    g.sound(mut a, g.art.boom, hit, 1.0, 0.75)
+                    g.shake = std.num.max<f32>(g.shake, 0.10)
+                    if far < 3.7 && (s * ahead.x + c * ahead.z > 0.45 || far < 1.2) && level { g.wound(22.0, mut a) }
+                }
+                if now > 1.5 { g.foes[n].strike = -1.0 }
+            }
+            2 => {
+                steer = 0.0
+                if before < 0.6 && now >= 0.6 { g.sound(mut a, g.art.swing, at, 1.0, 0.6) }
+                if now > 0.62 && now < 1.45 {
+                    go = ahead.scale(2.6)
+                    if !g.foes[n].landed && far < 3.2 && level && g.dash <= 0.0 {
+                        g.foes[n].landed = true
+                        g.wound(16.0, mut a)
+                    }
+                    let ring = g.time * 14.0
+                    g.parts.add(high(at, 1.0).add(v(std.f32.sin(ring) * 2.7, 0.0, std.f32.cos(ring) * 2.7)), render.Burst { count: 3, color: 0xc060ff, speed: 0.6, seconds: 0.45, size: 0.16, grow: 0.3, opacity: 0.7, spread: 0.2, glows: true })
+                }
+                if now > 1.8 { g.foes[n].strike = -1.0 }
+            }
+            3 => {
+                if before < 1.0 && now >= 1.0 {
+                    g.sound(mut a, g.art.gong, at, 0.9, 1.4)
+                    for k in [-1.0f32, 1.0] { g.arrive(.Small, at.add(v(c * k * 1.9, 0.0, 0.0 - s * k * 1.9))) }
+                    let many: u64 = if wild { 14 } else { 9 }
+                    for k in 0..many {
+                        let (ds, dc) = std.f32.sin_cos(k.to_f32() * 6.2831855 / many.to_f32())
+                        if g.bolts.len() < 60 { g.bolts.push(Bolt { at: high(at, 0.9).add(v(ds, 0.0, dc)), vel: v(ds * 5.5, 0.0, dc * 5.5), color: 0xc060ff }) }
+                    }
+                }
+                if now > 1.6 { g.foes[n].strike = -1.0 }
+            }
+            _ => {
+                // A charge ends in a slam.
+                go = v(s, 0.0, c).scale(8.0)
+                steer = 0.03
+                if (g.time * 60.0).to_u64() % 3 == 0 { g.parts.add(high(at, 0.3), render.Burst { count: 2, color: 0x9040d0, speed: 0.8, seconds: 0.5, size: 0.25, grow: 1.6, opacity: 0.5, spread: 0.4 }) }
+                if far < 2.6 || now > 1.1 {
+                    g.foes[n].act = 1
+                    g.foes[n].strike = 0.40
+                    g.foes[n].motion.stop()
+                    g.foes[n].motion.play_once("Slam", 1.1)
+                    g.foes[n].motion.time = 0.40
+                }
+            }
+        }
+        if g.foes[n].strike < 0.0 { g.foes[n].wait = if wild { g.rng.range(0.4, 0.8) } else { g.rng.range(0.9, 1.5) } }
+    } else if g.stage is .Playing {
+        if g.foes[n].wait <= 0.0 && sees {
+            let small: u64 = 0
+            for o in g.foes { if o.kind != .Boss && o.down < 0.0 { small += 1 } }
+            let pick = g.rng.next() % 10
+            let act: u64 = if small < 3 && g.time - g.foes[n].called > (if wild { 11.0f32 } else { 16.0 }) { 3 } else if far < 3.4 { if pick < 5 { 1 } else { 2 } } else if far > 6.0 && far < 13.0 && pick < 7 { 4 } else { 0 }
+            if act > 0 {
+                g.foes[n].act = act
+                g.foes[n].strike = 0.0
+                g.foes[n].landed = false
+                if act == 3 { g.foes[n].called = g.time }
+                let (clip, long) = match act { 1 => ("Slam", 1.5f32), 2 => ("Spin", 1.8f32), 3 => ("Summon", 1.6f32), _ => ("Charge", 1.2f32) }
+                g.foes[n].motion.stop()
+                g.foes[n].motion.play_once(clip, long)
+                if act == 4 { g.sound(mut a, g.art.growl, at, 0.9, 1.2) }
+            }
+        }
+        if g.foes[n].strike < 0.0 {
+            if far > 2.3 { go = g.toward(at, sees).scale(if wild { 3.1 } else { 2.4 }) }
+            g.foes[n].motion.play(if go.length() > 0.4 { "Walk" } else { "Idle" })
+        }
+    } else { g.foes[n].motion.play("Idle") }
+    let face = if sees || go.length() < 0.4 { std.f32.atan2(d.x, d.z) } else { std.f32.atan2(go.x, go.z) }
+    g.foes[n].turn = turned(g.foes[n].turn, face, steer)
+    go
+}
+
+/// Landing and bumping.
+fn Game.after_step(mut g: Game, mut a: render.Audio) {
+    let .Some(me) = g.me else { return }
+    if g.world.get(me).landed > 2.0 {
+        a.play(g.art.land)
+        g.parts.add(high(g.feet(), 0.05), render.Burst.dust())
+        if g.legs.clip == "Jump" { g.legs.stop() }
+    }
+    let heard: u64 = 0
+    for h in g.world.hits {
+        if h.speed < 1.5 || heard == 3 { continue }
+        heard += 1
+        g.sound(mut a, g.art.knock, h.at, std.num.min<f32>(h.speed / 8.0, 1.0), g.rng.range(0.8, 1.2))
+        if h.speed > 4.0 { g.parts.add(h.at, render.Burst.dust()) }
+    }
+}
+
+/// Moves arrows and bolts, and finds what they hit.
+fn Game.fly(mut g: Game, mut a: render.Audio) needs { physics.Solver } {
+    let left: Vec<Arrow> = Vec.with_capacity<Arrow>(g.arrows.len())
+    let flying = g.arrows.clone()
+    for old in flying {
+        let w = old
+        w.age += engine.STEP
+        if w.age > 25.0 { continue }
+        if w.stuck {
+            left.push(w)
+            continue
+        }
+        w.vel.y -= 9.0 * engine.STEP
+        let to = w.at.add(w.vel.scale(engine.STEP))
+        let .Some(hit) = physics.look(g.world, w.at, to, g.me) else {
+            w.at = to
+            // A faint trail.
+            if w.age > 0.05 { g.parts.add(w.at, render.Burst { count: 1, color: if w.strong { 0xffc34d } else { 0xfff1cf }, speed: 0.0, seconds: if w.strong { 0.35 } else { 0.18 }, size: if w.strong { 0.09 } else { 0.05 }, grow: 0.2, opacity: if w.strong { 0.7 } else { 0.35 }, spread: 0.0, glows: true }) }
+            left.push(w)
+            continue
+        }
+        let struck: Option<u64> = .None
+        if hit.id is .Some(id) { for n in 0..g.foes.len() { if g.foes[n].id == id && g.foes[n].down < 0.0 { struck = .Some(n) } } }
+        if struck is .Some(n) {
+            // The head of a reaper counts double.
+            let kind = g.foes[n].kind
+            let head = (kind == .Blue || kind == .Boss) && hit.at.y > g.world.get(g.foes[n].id).pos.y + kind.tall() * 0.62
+            g.pierce(n, if head { w.harm * 2.0 } else { w.harm }, hit.at, w.vel, mut a)
+            continue
+        }
+        let b = render.Burst.sparks()
+        b.count = 6
+        b.speed = 2.5
+        g.parts.add(hit.at, b)
+        g.sound(mut a, g.art.thud, hit.at, 0.9, g.rng.range(0.9, 1.1))
+        let solid = true
+        if hit.id is .Some(id) {
+            if g.world.get(id).body is .Some(c) {
+                if c.how == .Loose {
+                    solid = false
+                    let push = w.vel.scale(std.num.min<f32>(1.6 / std.num.max<f32>(c.weight, 1.0), 0.12))
+                    g.world.edit(id, { mut e => e.vel = e.vel.add(push) })
+                }
+            }
+        }
+        if solid {
+            w.stuck = true
+            w.at = hit.at.add(w.vel.normalize_or_zero().scale(0.12))
+            left.push(w)
+        }
+    }
+    g.arrows = move left
+
+    let going: Vec<Bolt> = []
+    let shots = g.bolts.clone()
+    for old in shots {
+        let b = old
+        b.age += engine.STEP
+        if b.seek > 0.0 && b.age < 2.4 {
+            let want = high(g.feet(), 1.0).sub(b.at).normalize_or_zero()
+            let speed = b.vel.length()
+            b.vel = b.vel.scale(1.0 / speed).add(want.scale(b.seek * engine.STEP)).normalize_or_zero().scale(speed)
+        }
+        g.parts.add(b.at, render.Burst { count: 1, color: b.color, speed: 0.2, seconds: 0.4, size: 0.16, grow: 0.2, opacity: 0.6, spread: 0.05, glows: true })
+        let to = b.at.add(b.vel.scale(engine.STEP))
+        let hits = physics.look(g.world, b.at, to, .None)
+        let body = high(g.feet(), 0.9)
+        let near = v(to.x - body.x, (to.y - body.y) * 0.45, to.z - body.z).length() < 0.42
+        if near && g.dash <= 0.0 && g.stage is .Playing {
+            g.wound(8.0, mut a)
+            g.parts.add(to, render.Burst { count: 14, color: b.color, speed: 3.0, seconds: 0.35, size: 0.08, grow: 0.3, glows: true })
+            continue
+        }
+        let stops = match hits { .Some(s) => s.id != g.me, .None => false }
+        if stops || b.age > 5.0 {
+            g.parts.add(b.at, render.Burst { count: 8, color: b.color, speed: 2.0, seconds: 0.3, size: 0.06, grow: 0.3, glows: true })
+            continue
+        }
+        b.at = to
+        going.push(b)
+    }
+    g.bolts = move going
+}
+
+/// An arrow goes into enemy `n`.
+pub fn Game.pierce(mut g: Game, n: u64, harm: f32, at: math.Vec3, vel: math.Vec3, mut a: render.Audio) {
+    let kind = g.foes[n].kind
+    let soft = kind == .Slime || kind == .Small
+    g.foes[n].hp -= harm
+    g.foes[n].flash = 0.12
+    g.foes[n].bar = 3.0
+    let b = if soft { render.Burst { count: 14, color: 0x5fe07a, speed: 3.0, seconds: 0.5, size: 0.07, grow: 0.5, fall: 9.0 } } else { render.Burst.sparks() }
+    b.push = vel.normalize_or_zero().scale(-2.0)
+    g.parts.add(at, b)
+    g.sound(mut a, if soft { g.art.squelch } else { g.art.clang }, at, 0.9, g.rng.range(1.0, 1.25))
+    let id = g.foes[n].id
+    let mid = high(g.world.get(id).pos, kind.tall() * 0.5)
+    if g.foes[n].hp > 0.0 {
+        if soft { g.foes[n].swing = -4.0 } else if kind == .Blue {
+            g.foes[n].motion.play_once("Hurt", 0.45)
+            g.foes[n].strike = -1.0
+            g.foes[n].wait = std.num.max<f32>(g.foes[n].wait, 0.5)
+        } else if harm > 60.0 && g.foes[n].strike < 0.0 { g.foes[n].motion.play_once("Hurt", 0.45) }
+        return
+    }
+    g.foes[n].down = 0.0
+    g.foes[n].strike = -1.0
+    g.score += match kind { .Slime => 100, .Small => 25, .Blue => 150, .Boss => 1500 }
+    // What is left of it does not stand in the way.
+    g.world.edit(id, { mut e => e.body = .None })
+    match kind {
+        .Slime | .Small => {
+            g.foes[n].aim_shape = 0.35
+            g.parts.add(mid, render.Burst { count: if kind == .Slime { 34 } else { 14 }, color: 0x5fe07a, speed: 4.0, push: v(0.0, 2.5, 0.0), seconds: 0.8, size: 0.12, grow: 0.5, fall: 9.0, spread: 0.3 })
+            g.sound(mut a, g.art.squelch, mid, 1.0, 0.7)
+            if kind == .Slime {
+                // Two small ones jump out of it.
+                let me = g.feet()
+                let side = v(mid.z - me.z, 0.0, me.x - mid.x).normalize_or_zero()
+                for k in [-1.0f32, 1.0] {
+                    let m = g.foes.len()
+                    g.arrive(.Small, g.world.get(id).pos.add(side.scale(k * 0.5)))
+                    if g.foes.len() > m { g.foes[m].push = side.scale(k * 6.0).sub(me.sub(mid).normalize_or_zero().scale(2.0)) }
+                }
+            }
+        }
+        .Blue => {
+            g.foes[n].motion.stop()
+            g.foes[n].motion.play_once("Die", 1000.0)
+            g.parts.add(mid, render.Burst { count: 40, color: 0x35c8ff, speed: 3.5, seconds: 0.9, size: 0.16, grow: 0.3, fall: -1.5, drag: 2.0, spread: 0.3, glows: true })
+            g.parts.add(mid, render.Burst.smoke())
+            g.sound(mut a, g.art.boom, mid, 0.6, 1.4)
+        }
+        .Boss => {
+            g.foes[n].motion.stop()
+            g.foes[n].motion.play_once("Die", 1000.0)
+            g.shake = 0.12
+            g.sound(mut a, g.art.growl, mid, 1.0, 0.7)
+            g.sound(mut a, g.art.boom, mid, 1.0, 0.7)
+            g.parts.add(mid, render.Burst.smoke())
+            // Its creatures fall with it.
+            g.bolts.clear()
+            g.coming = 0
+            for m in 0..g.foes.len() { if m != n && g.foes[m].down < 0.0 {
+                g.foes[m].down = 0.0
+                g.foes[m].aim_shape = 0.35
+                if g.foes[m].kind == .Blue { g.foes[m].motion.play_once("Die", 1000.0) }
+                g.world.edit(g.foes[m].id, { mut e => e.body = .None })
+            } }
+        }
+    }
+}
+
+/// Puts one enemy into the world.
+pub fn Game.arrive(mut g: Game, kind: Kind, at: math.Vec3) {
+    if g.world.make(kind.name(), at) is .Some(id) {
+        g.foes.push(Foe { id, kind, hp: full_hp(kind, g.wave), motion: engine.Motion.new("Idle"), turn: 0.0, seed: g.rng.range(0.0, 6.28), wait: g.rng.range(0.4, 1.0) })
+        g.parts.add(high(at, 0.6), render.Burst { count: 14, color: match kind { .Blue => 0x35c8ff, .Boss => 0xa050e0, _ => 0x5fe07a }, speed: 2.0, seconds: 0.8, size: 0.25, grow: 1.6, opacity: 0.5, spread: 0.3 })
+    }
+}
+
+/// How many enemies come in a wave. In the last one, the purple reaper is the first of them.
+pub fn size_of(wave: u64) -> u64 { if wave == WAVES { 3 } else { 2 + wave * 2 } }
+
+/// Brings the enemies, and counts the waves.
+fn Game.waves(mut g: Game, mut a: render.Audio) {
+    let gone: Vec<engine.EntityId> = []
+    let kept: Vec<Foe> = []
+    for f in g.foes {
+        let stays: f32 = match f.kind { .Slime | .Small => 0.7, .Blue => 1.3, .Boss => 2.4 }
+        if f.down > stays { gone.push(f.id) } else { kept.push(f.clone()) }
+    }
+    g.foes = move kept
+    for id in gone { g.world.remove(id) }
+    if !(g.stage is .Playing) { return }
+    // The ways lead to her, looked up five times a second.
+    if (g.time * 60.0).to_u64() % 12 == 0 { g.paths.lead_to(g.feet()) }
+    if g.rest > 0.0 {
+        g.rest -= engine.STEP
+        if g.rest <= 0.0 {
+            g.coming = size_of(g.wave)
+            g.next = 0.0
+            a.play(g.art.gong)
+        }
+        return
+    }
+    let standing: u64 = 0
+    for f in g.foes { if f.down < 0.0 { standing += 1 } }
+    g.next -= engine.STEP
+    if g.coming > 0 && g.next <= 0.0 && standing < 7 {
+        // From one of the places that are not too close.
+        let far: Vec<math.Vec3> = []
+        for p in g.spawns { if p.sub(g.feet()).length() > 9.0 { far.push(p) } }
+        let at = if far.len() > 0 { far[g.rng.next() % far.len()] } else { g.spawns[0] }
+        let kind = if g.wave == WAVES && g.coming == size_of(WAVES) { Kind.Boss } else if g.wave > 1 && g.wave < WAVES && g.coming % 3 == 0 { Kind.Blue } else { Kind.Slime }
+        g.arrive(kind, at.add(v(g.rng.range(-0.6, 0.6), 0.0, g.rng.range(-0.6, 0.6))))
+        if kind == .Boss {
+            a.play(g.art.growl)
+            g.shake = 0.08
+        }
+        g.coming -= 1
+        g.next = 1.1
+        return
+    }
+    if g.coming == 0 && standing == 0 {
+        if g.wave == WAVES {
+            g.stage = .Won
+            g.over = 0.0
+            g.drawn = -1.0
+            g.quick = -1.0
+            g.after = 0.0
+            g.legs.stop()
+            g.legs.play_once("Cheer", 1000.0)
+            a.play(g.art.won)
+        } else {
+            g.wave += 1
+            g.rest = 5.0
+            a.play(g.art.heal)
+        }
+    }
+}
+
+priv fn full_hp(k: Kind, wave: u64) -> f32 { match k { .Slime => 56.0 + wave.to_f32() * 6.0, .Small => 20.0, .Blue => 50.0 + wave.to_f32() * 5.0, .Boss => 900.0 } }
+
+pub fn draw(g: Game, mut f: render.Scene) {
+    f.sky = 0x1d3140
+    if g.me is .None {
+        f.text("This level has a mistake", 40.0, 84.0, 30.0, render.rgb(0xffffff))
+        f.text(g.problem, 40.0, 140.0, 18.0, render.rgb(0xffb4a8))
+        f.text("Fix the file and save it. The level starts by itself.", 40.0, 240.0, 16.0, render.rgb(0xa9d8f0))
+        return
+    }
+    g.light(mut f)
+    f.hold_mouse = g.stage is .Playing && !g.menu.open
+    let p = g.feet()
+    if g.stage is .Title || g.stage is .Won {
+        // Round her, from the front.
+        let (s, c) = std.f32.sin_cos(if g.stage is .Won { g.turn + 0.5 + g.over * 0.12 } else { g.yaw * 0.6 + 3.5 })
+        f.target = high(p, 0.95)
+        f.eye = high(p, 1.15).add(v(s * 2.7, 0.0, c * 2.7))
+    } else {
+        let jolt = std.f32.sin(g.time * 70.0) * g.shake
+        f.eye = high(g.lens(), jolt)
+        f.target = f.eye.add(g.ahead())
+        f.view_deg = g.menu.settings.view_deg - g.zoom * 12.0
+    }
+    g.draw_level(mut f)
+    g.draw_over(mut f)
+    g.menu.draw(mut f)
+}
+
+/// Sunset, with the lanterns lit.
+pub fn Game.light(g: Game, mut f: render.Scene) {
+    f.real = true
+    f.use(g.menu.settings)
+    f.sky = 0x7f98c4
+    f.sun = v(-0.80, 0.255, 0.42)
+    f.sun_power = 3.4
+    f.fog = 520.0
+    f.exposure = 0.95
+    f.sun_size = 0.007
+}
+
+/// The courtyard and everyone in it.
+pub fn Game.draw_level(g: Game, mut f: render.Scene) {
+    f.model(g.art.ground, math.Mat4.IDENTITY)
+    f.model(g.art.hills, math.Mat4.IDENTITY)
+    g.draw_shrine(mut f)
+    for id in g.world.of_kind("guardian") {
+        let e = g.world.get(id)
+        f.model(g.art.guardian, math.Mat4.from_scale_rotation_translation(e.size, e.facing(), e.pos))
+    }
+    f.draw_world(g.world)
+    let aims = g.aims()
+    if g.me is .Some(_) { f.figure(render.Figure {
+        model: g.art.hero
+        at: math.Mat4.from_scale_rotation_translation(math.Vec3.ONE, math.Quat.from_rotation_y(g.turn), g.feet())
+        motion: .Some(g.legs.clone())
+        arms: if aims { .Some(g.arms.clone()) } else { .None }
+        lean: if aims { g.pitch } else { 0.0 }
+        tint: if g.hurt > 0.3 { 0xff9a8a } else { 0xffffff }
+    }) }
+    for e in g.foes {
+        if !g.world.alive(e.id) { continue }
+        let p = g.world.get(e.id).pos
+        let turn = math.Quat.from_rotation_y(e.turn)
+        let (model, at) = match e.kind {
+            .Slime | .Small => {
+                // As much as it loses in height it gains in width.
+                let tall = e.shape * (if e.down >= 0.0 { std.num.max<f32>(1.0 - e.down * 1.4, 0.02) } else { 1.0 })
+                let wide = 1.0 / std.f32.sqrt(std.num.max<f32>(e.shape, 0.2)) * (if e.down >= 0.0 { std.num.max<f32>(1.0 - e.down * 0.9, 0.05) } else { 1.0 })
+                let k: f32 = if e.kind == .Small { 0.52 } else { 1.0 }
+                (g.art.slime, math.Mat4.from_scale_rotation_translation(v(wide * k, tall * k, wide * k), turn, p))
+            }
+            .Blue => {
+                let float = 0.24 + std.f32.sin(g.time * 2.2 + e.seed) * 0.09
+                f.lamp(high(p, 1.1), 0x35c8ff, 1.3, 4.0)
+                (g.art.blue, math.Mat4.from_scale_rotation_translation(math.Vec3.ONE, turn, high(p, float)))
+            }
+            .Boss => {
+                f.lamp(high(p, 2.2).add(v(std.f32.sin(e.turn), 0.0, std.f32.cos(e.turn))), 0xb050ff, 1.6, 6.0)
+                (g.art.boss, math.Mat4.from_scale_rotation_translation(math.Vec3.ONE, turn, p))
+            }
+        }
+        f.figure(render.Figure {
+            model
+            at
+            motion: if e.kind == .Blue || e.kind == .Boss { .Some(e.motion.clone()) } else { .None }
+            tint: if e.flash > 0.0 { 0xff8a70 } else { 0xffffff }
+        })
+        // Where a blow is about to land.
+        if e.down < 0.0 && e.strike >= 0.0 {
+            let (sn, cs) = std.f32.sin_cos(e.turn)
+            let warn: Option<(math.Vec3, f32, f32)> = match e.kind {
+                .Slime => .Some((e.aim, 1.65, e.strike / 0.79))
+                .Small => .Some((e.aim, 1.05, e.strike / 0.79))
+                .Boss => if e.act == 1 && e.strike < 0.9 { .Some((p.add(v(sn * 1.9, 0.0, cs * 1.9)), 2.0, e.strike / 0.84)) } else if e.act == 2 && e.strike < 1.45 { .Some((p, 3.2, e.strike / 0.62)) } else { .None }
+                .Blue => .None
+            }
+            if warn is .Some((where, wide, part)) {
+                let part = std.num.clamp<f32>(part, 0.0, 1.0)
+                let ink = if e.kind == .Boss { 0xd03048u32 } else { 0xd8a020 }
+                f.draw_clear(g.art.mark, g.art.dull, ring(where, wide), ink, 0.16)
+                f.draw_clear(g.art.mark, g.art.dull, ring(where, wide * part), ink, 0.22)
+            }
+        }
+    }
+    for w in g.arrows {
+        let way = w.vel.normalize_or_zero()
+        let turn = math.Quat.from_rotation_y(std.f32.atan2(way.x, way.z)).mul(math.Quat.from_rotation_x(0.0 - std.f32.asin(std.num.clamp<f32>(way.y, -1.0, 1.0))))
+        f.model(g.art.arrow, math.Mat4.from_scale_rotation_translation(math.Vec3.ONE, turn, w.at))
+    }
+    for b in g.bolts {
+        f.lamp(b.at, b.color, 1.2, 3.5)
+        f.draw(g.art.bolt, g.art.hot, math.Mat4.from_translation(b.at), b.color)
+    }
+    f.draw_particles(g.parts)
+}
+
+/// A flat ring of this size on the ground.
+priv fn ring(at: math.Vec3, r: f32) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(v(r, 1.0, r), math.Quat.IDENTITY, v(at.x, 0.05 + r * 0.004, at.z)) }
+
+/// Everything the level file places, and the light of the lanterns.
+priv fn Game.draw_shrine(g: Game, mut f: render.Scene) {
+    for id in g.world.all() {
+        let e = g.world.get(id)
+        let at = math.Mat4.from_scale_rotation_translation(e.size, e.facing(), e.pos)
+        for (kind, model) in g.art.models { if kind == e.kind { f.model(model, at) } }
+        if e.kind == "side-wall" {
+            let side = math.Mat4.from_scale_rotation_translation(v(e.size.z, e.size.y, e.size.x), e.facing().mul(math.Quat.from_rotation_y(SIDEWAYS)), e.pos)
+            for (kind, model) in g.art.models { if kind == "wall" { f.model(model, side) } }
+        }
+        // Each flame moves a little, in its own time.
+        let beat = g.time * 5.0 + e.pos.x * 3.1 + e.pos.z * 1.7
+        let flame = 0.92 + 0.05 * std.f32.sin(beat) + 0.03 * std.f32.sin(beat * 2.7)
+        if e.kind == "stone-lantern" { f.lamp(high(e.pos, 1.5 * e.size.y), 0xff9a3c, 1.5 * flame, 6.0) }
+        if e.kind == "lantern" {
+            f.lamp(e.pos.add(e.facing().mul_vec3(v(0.58, 1.98, 0.0).mul(e.size))), 0xff8a34, 2.4 * flame, 7.5)
+        }
+        if e.kind == "hall" { for x in [-4.8f32, -2.9, 2.9, 4.8] { f.lamp(e.pos.add(e.facing().mul_vec3(v(x, 3.59, 4.88).mul(e.size))), 0xff8a34, 2.2 * flame, 6.0) } }
+    }
+}
+
+/// Maple leaves come down now and then.
+fn Game.fall_leaves(mut g: Game) {
+    if (g.time * 60.0).to_u64() % 5 != 0 { return }
+    let trees = g.world.of_kind(if g.rng.next() % 2 == 0 { "maple-red" } else { "maple-gold" })
+    if trees.len() == 0 { return }
+    let at = high(g.world.get(trees[g.rng.next() % trees.len()]).pos, g.rng.range(2.6, 4.4)).add(v(g.rng.range(-2.8, 2.8), 0.0, g.rng.range(-2.6, 2.6)))
+    let color = [0xb8321au32, 0xd0601e, 0xc9912f, 0x93230f][g.rng.next() % 4]
+    g.parts.add(at, render.Burst { count: 1, color, speed: 0.5, push: v(0.7, -0.5, 0.25), seconds: 5.5, size: 0.075, grow: 1.0, opacity: 0.95, fall: 0.25, drag: 0.35, spread: 0.2 })
+}
+
+/// What to press for something, on the screen.
+priv fn Game.key(g: Game, name: str) -> str { g.menu.controls.name_of(name, g.pad) }
+
+/// Everything flat, on top of the 3D view.
+priv fn Game.draw_over(g: Game, mut f: render.Scene) {
+    let white = render.rgb(0xffffff)
+    if g.menu.settings.show_fps {
+        f.text(if f.drawn_at < 0.995 { "${f.fps} fps at ${(f.drawn_at * 100.0 + 0.5).to_u64()}%" } else { "${f.fps} fps" }, f.w - 124.0, 14.0, 14.0, render.rgb(0xe6f1f7))
+        let tenths = (f.work_ms * 10.0 + 0.5).to_u64()
+        f.text("processor ${tenths / 10}.${tenths % 10} ms", f.w - 124.0, 32.0, 12.0, render.rgb(0xb9c7d0))
+        let rays = g.menu.settings.rays
+        f.text(if rays == 0 { "rays off" } else if rays == 3 && f.has_hardware { "rays by hardware" } else { "rays by shaders" }, f.w - 124.0, 48.0, 12.0, render.rgb(0xb9c7d0))
+    }
+    if g.menu.open { return }
+    if g.stage is .Title {
+        f.rect(0.0, f.h * 0.68, f.w, f.h * 0.32, render.rgba(0x0b1218, 0.6))
+        f.text_middle("The Shrine Archer", f.h * 0.71, 46.0, white)
+        f.text_middle(if g.pad { "Press A to start" } else { "Click or press Enter to start" }, f.h * 0.82, 20.0, render.rgb(0xffd9a0))
+        let ways = [g.key("Forwards"), g.key("Left"), g.key("Backwards"), g.key("Right")]
+        let one_each = ways[0].len() == 1 && ways[1].len() == 1 && ways[2].len() == 1 && ways[3].len() == 1
+        let gap = if one_each { "" } else { ", " }
+        let does = "${g.key("Shoot")}: shoot    ${g.key("Aim and draw")} (hold): aim and draw    ${g.key("Run")}: run    ${g.key("Jump")}: jump    ${g.key("Dash")}: dash"
+        let keys = "${ways[0]}$gap${ways[1]}$gap${ways[2]}$gap${ways[3]}: move    $does    Escape: menu"
+        let pad = "Sticks: move and look    $does    Start: menu"
+        f.text_middle(if g.pad { pad } else { keys }, f.h * 0.9, 14.0, render.rgb(0xc9d6de))
+        return
+    }
+    // Small bars over enemies that were hit.
+    for e in g.foes {
+        if e.kind == .Boss || e.bar <= 0.0 || e.down >= 0.0 || !g.world.alive(e.id) { continue }
+        if f.project(high(g.world.get(e.id).pos, e.kind.tall() + 0.3)) is .Some(at) {
+            f.rect(at.0 - 31.0, at.1 - 4.0, 62.0, 8.0, render.rgba(0x000000, 0.6))
+            f.rect(at.0 - 30.0, at.1 - 3.0, 60.0 * std.num.clamp<f32>(e.hp / full_hp(e.kind, g.wave), 0.0, 1.0), 6.0, render.rgb(0xff6a4d))
+        }
+    }
+    // The purple reaper has a large bar of its own.
+    for e in g.foes {
+        if e.kind != .Boss || e.down >= 0.0 { continue }
+        let (wide, left) = (f.w * 0.44, f.w * 0.28)
+        f.rect(f.w * 0.5 - 104.0, 24.0, 208.0, 27.0, render.rgba(0x0b1218, 0.6))
+        f.text_middle("The Purple Reaper", 26.0, 20.0, render.rgb(0xf0d8ff))
+        f.rect(left - 3.0, 53.0, wide + 6.0, 18.0, render.rgba(0x0b1218, 0.7))
+        let part = std.num.clamp<f32>(e.hp / full_hp(.Boss, g.wave), 0.0, 1.0)
+        f.rect(left, 56.0, wide * part, 12.0, render.rgb(if part < 0.5 { 0xe0405a } else { 0xa04be0 }))
+        f.rect(left + wide * 0.5 - 1.0, 53.0, 2.0, 18.0, render.rgba(0xffffff, 0.5))
+    }
+    // Marks at the edge for enemies that are close but out of sight.
+    if g.stage is .Playing {
+        let (s, c) = std.f32.sin_cos(g.yaw)
+        for e in g.foes {
+            if e.down >= 0.0 || !g.world.alive(e.id) { continue }
+            let d = g.world.get(e.id).pos.sub(g.feet())
+            let (side, ahead) = (d.x * c - d.z * s, 0.0 - d.x * s - d.z * c)
+            let far = d.length()
+            if far > 16.0 || ahead > side.abs() * 0.75 { continue }
+            let right = side > 0.0
+            // Lower down the further behind she has to look.
+            let y = f.h * (0.62 - 0.24 * ahead / std.num.max<f32>(far, 0.1))
+            let (x, tip) = if right { (f.w - 34.0, f.w - 12.0) } else { (34.0f32, 12.0f32) }
+            let size = 16.0 - far * 0.5
+            f.tri(tip, y, x, y - size, x, y + size, render.rgba(0xff4d36, 0.85))
+        }
+    }
+    if g.hurt > 0.0 {
+        // Many thin strips, each a little fainter, look like one soft edge.
+        let k = std.num.min<f32>(g.hurt * 1.3, 0.62)
+        let wide = f.w * 0.0055
+        for n: u64 in 0..34 {
+            let far = 1.0 - n.to_f32() / 34.0
+            let red = render.rgba(0xb01810, k * far * far * far)
+            let x = wide * n.to_f32()
+            f.rect(x, 0.0, wide, f.h, red)
+            f.rect(f.w - x - wide, 0.0, wide, f.h, red)
+        }
+    }
+    let (x, y) = (24.0f32, f.h - 48.0)
+    f.rect(x, y, 264.0, 24.0, render.rgba(0x0b1218, 0.65))
+    f.rect(x + 2.0, y + 2.0, 260.0 * g.hp / FULL, 20.0, render.rgb(if g.hp < 30.0 { 0xe5402f } else { 0xd96a4b }))
+    f.text("${std.f32.ceil(g.hp).to_u64()}", x + 10.0, y + 3.0, 15.0, white)
+    f.rect(x, y + 27.0, 264.0, 10.0, render.rgba(0x0b1218, 0.65))
+    // Grey while she is out of breath.
+    f.rect(x + 2.0, y + 29.0, 260.0 * g.stamina / FULL, 6.0, render.rgb(if g.winded { 0x8a8f94 } else { 0xf0c94a }))
+    if g.dash_wait > 0.0 { f.rect(x, y - 8.0, 264.0 * (1.0 - g.dash_wait / 0.9), 4.0, render.rgb(0x8fd3ff)) }
+    f.text("Wave ${g.wave} of $WAVES", 24.0, 18.0, 20.0, white)
+    f.text("${g.score} points", 24.0, 44.0, 16.0, render.rgb(0xffd9a0))
+    if g.stage is .Playing {
+        let standing: u64 = g.coming
+        for e in g.foes { if e.down < 0.0 { standing += 1 } }
+        if g.rest > 0.0 {
+            f.text_middle("Wave ${g.wave} in ${std.f32.ceil(g.rest).to_u64()}", f.h * 0.2, 34.0, white)
+        } else { f.text("$standing enemies left", 24.0, 66.0, 16.0, render.rgb(0xe6f1f7)) }
+        // The mark in the middle closes as the bow is drawn.
+        let (mx, my) = (f.w * 0.5, f.h * 0.5)
+        let open = if g.drawn >= 0.0 { 20.0 - 14.0 * std.num.min<f32>(g.drawn / DRAWN, 1.0) } else { 14.0 }
+        let ink = if g.drawn >= DRAWN { render.rgb(0xffd257) } else { render.rgba(0xffffff, if g.drawn >= 0.0 { 0.95 } else { 0.5 }) }
+        f.rect(mx - open - 9.0, my - 1.0, 9.0, 2.0, ink)
+        f.rect(mx + open, my - 1.0, 9.0, 2.0, ink)
+        f.rect(mx - 1.0, my - open - 9.0, 2.0, 9.0, ink)
+        f.rect(mx - 1.0, my + open, 2.0, 9.0, ink)
+        f.circle(mx, my, 1.8, ink)
+        return
+    }
+    if g.over < 1.0 { return }
+    let won = g.stage is .Won
+    f.rect(0.0, f.h * 0.66, f.w, f.h * 0.22, render.rgba(0x0b1218, 0.7))
+    f.text_middle(if won { "The shrine is safe" } else { "The archer has fallen" }, f.h * 0.69, 40.0, render.rgb(if won { 0xffd98a } else { 0xff9a8a }))
+    f.text_middle("${g.score} points", f.h * 0.77, 20.0, white)
+    f.text_middle(if won { "Click or Enter: play again" } else { "Click or Enter: try this wave again" }, f.h * 0.82, 16.0, render.rgb(0xc9d6de))
+}
+
+/// Loads everything and makes the game.
+pub fn create(mut a: render.Assets) -> Game needs { render.Host } {
+    let art = load(mut a)
+    let parts = render.Particles.new(mut a)
+    let menu = render.GameMenu.new(true)
+    menu.let_change(controls())
+    Game.new(move art, move parts, a.texts(), move menu)
+}

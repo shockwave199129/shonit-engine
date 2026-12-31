@@ -1,0 +1,325 @@
+/// A small 3D island. Jump across the blocks and collect every crystal.
+/// The islands and what the things on them are like are files; saving one while the game runs shows the changes.
+/// W and S move, A and D turn, the mouse turns too, Space jumps, Enter goes to the next island when one is done, M mutes, R starts again,
+/// Escape opens the menu, F5 saves, F9 loads. Gamepad: left stick moves, right stick turns, A jumps,
+/// Start opens the menu, Back mutes.
+namespace crystal.game
+
+/// First what each kind of thing is like, then the islands in order.
+pub const FILES: [str; 3] = ["games/crystal/things.json", "games/crystal/levels/island.json", "games/crystal/levels/sky.json"]
+
+/// How far the player may go from the middle of an island with ground.
+const EDGE: f32 = 18.65
+const WALK: f32 = 6.6
+const JUMP: f32 = 12.0
+const BOUNCE: f32 = 22.0
+
+/// The meshes and sounds, loaded once and shared by every new game.
+pub struct Art {
+    /// What the level files can name.
+    pub names: render.Library
+    white: render.TextureId
+    grass: render.TextureId
+    floor: render.MeshId
+    shade: render.MeshId
+    music: render.SoundId
+    jump: render.SoundId
+    land: render.SoundId
+    bounce: render.SoundId
+    fell: render.SoundId
+    chime: render.SoundId
+    won: render.SoundId
+}
+
+pub fn load(mut a: render.Assets) -> Art {
+    let box = render.MeshData.box(1.0, 1.0, 1.0)
+    box.shift(0.0, 0.5, 0.0)
+    let grassy = box.clone()
+    grassy.paint_top(0x8fce6a, 0x9a8f86)
+    let names = render.Library.new()
+    names.mesh("box", a.mesh(move box))
+    names.mesh("grassy box", a.mesh(move grassy))
+    names.mesh("trunk", a.mesh(render.MeshData.tube(0.22, 0.16, 1.2, 6)))
+    names.mesh("leaves", a.mesh(render.MeshData.tube(1.2, 0.0, 2.6, 7)))
+    names.mesh("crystal top", a.mesh(render.MeshData.tube(0.32, 0.0, 0.45, 6)))
+    names.mesh("crystal low", a.mesh(render.MeshData.tube(0.0, 0.32, 0.45, 6)))
+    names.mesh("body", a.mesh(render.MeshData.tube(0.38, 0.26, 0.85, 12)))
+    names.mesh("head", a.mesh(render.MeshData.ball(0.28, 10)))
+    names.mesh("disc", a.mesh(render.MeshData.tube(0.5, 0.45, 0.12, 20)))
+    let white = a.image(render.Image.paint(1, 1, { (_x: u64, _y: u64) -> u32 => 0xffffff }))
+    names.texture("white", white)
+    Art {
+        names: move names
+        white
+        grass: a.image(render.Image.paint(64, 64, { (x: u64, y: u64) -> u32 => if (x / 32 + y / 32) % 2 == 0 { 0x5fa052 } else { 0x6bb05c } }))
+        floor: a.mesh(render.MeshData.floor(40.0, 10.0))
+        shade: a.mesh(render.MeshData.tube(0.4, 0.4, 0.02, 20))
+        music: a.sound_file("games/crystal/assets/music.ogg")
+        jump: a.sound(render.SoundData.make(0.22, { t => render.tone(260.0 + t * 900.0, t) * render.fade(0.08, t) * 0.35 }))
+        land: a.sound(render.SoundData.make(0.14, { t => (render.tone(110.0 - t * 300.0, t) + render.noise(2500.0, t) * 0.3) * render.fade(0.03, t) * 0.6 }))
+        bounce: a.sound(render.SoundData.make(0.4, { t => render.tone(180.0 + t * 1400.0 + render.tone(18.0, t) * 40.0, t) * render.fade(0.12, t) * 0.4 }))
+        fell: a.sound(render.SoundData.make(0.5, { t => render.tone(500.0 - t * 700.0, t) * render.fade(0.18, t) * 0.35 }))
+        chime: a.sound(render.SoundData.make(1.2, { t => (render.tone(880.0, t) + render.tone(1320.0, t) * 0.5 + render.tone(2217.0, t) * 0.25) * render.fade(0.16, t) * 0.3 }))
+        won: a.sound(render.SoundData.make(2.0, { t =>
+            let sum: f32 = 0.0
+            for n: u64 in 0..6 {
+                let since = t - n.to_f32() * 0.12
+                let note = [523.0f32, 659.0, 784.0, 1047.0, 1319.0, 1568.0][n]
+                if since >= 0.0 { sum += render.tone(note, since) * render.fade(0.25, since) * 0.25 }
+            }
+            sum
+        }))
+    }
+}
+
+pub struct Game {
+    pub art: Art
+    texts: Vec<str>
+    /// Which island, from 1.
+    number: u64
+    /// What is wrong with a file, or nothing.
+    problem: str = ""
+    world: engine.World = engine.World.new()
+    me: Option<engine.EntityId> = Option.None
+    home: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    total: u64 = 0
+    turn: f32 = 0.0
+    pad: bool = false
+    look_speed: f32 = 1.0
+    done_at: f32 = 0.0
+}
+
+/// Starts island `number`. If a file has a mistake, the game says so instead.
+pub fn Game.new(move art: Art, move texts: Vec<str>, number: u64) -> Game {
+    let g = Game { art: move art, texts: move texts, number }
+    g.build() catch { engine.BadLevel { why } => { g.problem = move why } }
+    move g
+}
+
+fn Game.build(mut g: Game) fails { engine.BadLevel } {
+    let w = g.art.names.build(g.texts[g.number], g.texts[0])?
+    let starts = w.of_kind("start")
+    if starts.len() != 1 { fail engine.BadLevel { why: "There must be exactly one \"start\", where the player begins." } }
+    g.total = w.of_kind("crystal").len()
+    if g.total == 0 { fail engine.BadLevel { why: "There are no \"crystal\" things to collect." } }
+    if w.ground { w.edge = EDGE }
+    g.me = .Some(starts[0])
+    g.home = w.get(starts[0]).pos
+    g.world = move w
+}
+
+pub fn Game.go_to(mut g: Game, number: u64) { g = Game.new(g.art.clone(), g.texts.clone(), number) }
+
+/// Starts this island from a text that is not the file's.
+pub fn Game.try_level(mut g: Game, text: str) {
+    g.texts[g.number] = text.clone()
+    g.go_to(g.number)
+}
+
+/// How many crystals are left.
+pub fn Game.left(g: Game) -> u64 { g.world.of_kind("crystal").len() }
+
+/// The point between the player's feet.
+pub fn Game.feet(g: Game) -> math.Vec3 {
+    let .Some(me) = g.me else { return math.Vec3.ZERO }
+    g.world.get(me).pos
+}
+
+pub fn update(mut g: Game, i: engine.Input, mut a: render.Audio) -> engine.Next {
+    if i.pressed(.Char('m')) || i.pressed(.PadBack) { a.muted = !a.muted }
+    a.music(g.art.music, 0.3)
+    if i.pressed(.Char('r')) {
+        g.go_to(g.number)
+        return .Continue
+    }
+    if g.done_at > 0.0 && (i.pressed(.Enter) || i.pressed(.PadY)) {
+        g.go_to(if g.number + 1 < g.texts.len() { g.number + 1 } else { 1 })
+        return .Continue
+    }
+    for n in 0..g.texts.len() {
+        if i.new_text(n) is .Some(text) {
+            g.texts[n] = move text
+            if n != 0 && n != g.number { continue }
+            // Keep the player in place, so that a change can be seen where it was made.
+            let (at, turn, ok) = (g.feet(), g.turn, g.problem.len() == 0)
+            g.go_to(g.number)
+            g.turn = turn
+            if ok && g.me is .Some(me) { g.world.edit(me, { mut e => e.pos = at }) }
+        }
+    }
+    let .Some(me) = g.me else { return .Continue }
+    g.pad = i.pad
+    g.turn -= (i.keys_x() + i.look_x) * 0.045 * g.look_speed
+    g.turn -= i.mouse_dx * 0.003 * g.look_speed
+    let (s, c) = std.f32.sin_cos(g.turn)
+    let go = i.axis_y() * WALK
+    // Only the stick steps sideways, because the A and D keys turn.
+    let side = i.stick_x * WALK
+    let jump = g.world.get(me).grounded && (i.pressed(.Space) || i.pressed(.PadA))
+    if jump { a.play(g.art.jump) }
+    let turn = g.turn
+    g.world.edit(me, { mut e =>
+        e.vel = math.Vec3.new(s * go + c * side, if jump { JUMP } else { e.vel.y }, c * go - s * side)
+        e.turn = turn
+    })
+    g.world.step()
+
+    let landed = g.world.get(me).landed
+    if landed > 0.0 { a.play_as(g.art.land, std.num.min<f32>(landed / 15.0, 1.0), 1.0, 0.0) }
+    for t in g.world.touched_by(me) {
+        let kind = g.world.get(t).kind.clone()
+        if kind == "crystal" {
+            g.world.remove(t)
+            a.rumble(0.25, 0.1)
+            // Each crystal rings a little higher than the last.
+            a.play_as(g.art.chime, 1.0, 1.0 + (g.total - g.left()).to_f32() * 0.06, 0.0)
+        } else if kind == "spring" && g.world.get(me).vel.y <= 0.0 {
+            g.world.edit(me, { mut e => e.vel.y = BOUNCE })
+            a.rumble(0.5, 0.15)
+            a.play(g.art.bounce)
+        }
+    }
+    if g.feet().y < -12.0 {
+        let home = g.home
+        g.world.edit(me, { mut e =>
+            e.pos = home
+            e.vel = math.Vec3.ZERO
+        })
+        a.play(g.art.fell)
+    }
+    if g.left() == 0 && g.done_at == 0.0 {
+        g.done_at = g.world.time
+        a.play(g.art.won)
+    }
+    .Continue
+}
+
+/// Daylight and a little haze.
+pub fn light(mut f: render.Scene) {
+    f.sky = 0xa9d8f0
+    f.fog = 55.0
+    f.sun = math.Vec3.new(0.5, 1.0, 0.3)
+    f.ambient = 0.62
+}
+
+/// The ground, if there is any, and everything on it.
+pub fn Art.draw_island(a: Art, world: engine.World, mut f: render.Scene) {
+    if world.ground { f.draw(a.floor, a.grass, math.Mat4.IDENTITY, 0xffffff) }
+    f.draw_world(world)
+}
+
+pub fn draw(g: Game, mut f: render.Scene) {
+    let .Some(me) = g.me else {
+        f.sky = 0x1d3140
+        f.text(FILES[if g.problem.contains("In the file of kinds") { 0 } else { g.number }], 40.0, 60.0, 16.0, render.rgb(0x6be7ff))
+        f.text("This level has a mistake", 40.0, 84.0, 30.0, render.rgb(0xffffff))
+        f.text(g.problem, 40.0, 140.0, 18.0, render.rgb(0xffb4a8))
+        f.text("Fix the file and save it. The level starts by itself.", 40.0, 240.0, 16.0, render.rgb(0xa9d8f0))
+        return
+    }
+    let p = g.feet()
+    let (s, c) = std.f32.sin_cos(g.turn)
+    light(mut f)
+    f.eye = math.Vec3.new(p.x + s * 6.5, p.y + 3.6, p.z + c * 6.5)
+    f.target = math.Vec3.new(p.x - s * 2.0, p.y + 1.0, p.z - c * 2.0)
+    g.art.draw_island(g.world, mut f)
+    if g.world.below(me) is .Some(y) {
+        f.draw_clear(g.art.shade, g.art.white, math.Mat4.from_translation(math.Vec3.new(p.x, y + 0.01, p.z)), 0x000000, 0.35)
+    }
+
+    let left = g.left()
+    f.rect(16.0, 16.0, 190.0, 34.0, render.rgba(0x10202c, 0.65))
+    f.text("Crystals left: $left", 28.0, 22.0, 17.0, render.rgb(0xffffff))
+    if g.done_at > 0.0 {
+        f.rect(0.0, f.h * 0.35, f.w, 110.0, render.rgba(0x10202c, 0.75))
+        let secs = g.done_at.to_u64()
+        f.text_middle("All crystals found in $secs seconds!", f.h * 0.35 + 18.0, 30.0, render.rgb(0xffffff))
+    } else {
+        let keys = "W/S move   A/D or mouse turn   Space jump   M mute   R restart   Esc menu"
+        let pad = "Left stick move   Right stick turn   A jump   Back mute   Start menu"
+        f.text(if g.pad { pad } else { keys }, 20.0, f.h - 32.0, 14.0, render.rgb(0x17303f))
+    }
+}
+
+/// The game with its menu around it.
+pub struct Session { pub game: Game, pub menu: render.GameMenu }
+
+/// What a saved game holds.
+@derive(std.Json)
+struct Save { island: u64, turn: f32, world: engine.SavedWorld }
+
+fn Session.load(mut s: Session, slot: u64) needs { render.Host } {
+    for spare in [false, true] {
+        let .Some(text) = s.menu.load(slot, spare) else { continue }
+        let read: Option<Save> = { .Some(std.json.decode<Save>(text)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(old) = read else { continue }
+        if old.island == 0 || old.island >= s.game.texts.len() { continue }
+        s.game.go_to(old.island)
+        s.game.world.restore(old.world)
+        s.game.turn = old.turn
+        s.menu.say("Loaded")
+        return
+    }
+    s.menu.say("There is no saved game here")
+}
+
+/// What the player can change keys for.
+pub fn controls() -> Vec<engine.Control> {
+    [
+        engine.Control.new("Forwards", .Char('w'), .PadUp), engine.Control.new("Turn left", .Char('a'), .PadLeft)
+        engine.Control.new("Backwards", .Char('s'), .PadDown), engine.Control.new("Turn right", .Char('d'), .PadRight)
+        engine.Control.new("Jump", .Space, .PadA), engine.Control.new("Next island", .Enter, .PadY)
+        engine.Control.new("Play again", .Char('r'), .Nothing), engine.Control.new("Sound on or off", .Char('m'), .PadBack)
+    ]
+}
+
+pub fn step(mut s: Session, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host } {
+    match s.menu.update(i) {
+        .Nothing => {}
+        .Save { slot } => {
+            // Before a mistake in a file is fixed, there is nothing worth keeping.
+            if s.game.me is .Some(_) {
+                let g = s.game
+                let text = std.json.encode(Save { island: g.number, turn: g.turn, world: g.world.save() })
+                s.menu.save(slot, "Island ${s.game.number}, ${s.game.left()} left", text)
+            }
+        }
+        .Load { slot } => s.load(slot)
+        .Restart => s.game.go_to(s.game.number)
+        .Quit => return .Quit
+    }
+    a.use(s.menu.settings)
+    if s.menu.open { return .Continue }
+    let i = s.menu.controls.translate(i)
+    s.game.look_speed = s.menu.settings.look_speed
+    update(mut s.game, i, mut a)
+}
+
+/// What the settings say about the picture.
+pub fn Session.quality(s: Session, mut f: render.Scene) {
+    f.fullscreen = s.menu.settings.fullscreen
+    f.vsync = s.menu.settings.vsync
+    f.scale = s.menu.settings.sharpness
+    if s.menu.settings.shadows { f.shadows = 40.0 }
+    f.rays = s.menu.settings.rays > 0 && s.menu.settings.shadows
+}
+
+pub fn show(s: Session, mut f: render.Scene) {
+    draw(s.game, mut f)
+    s.quality(mut f)
+    f.hold_mouse = !s.menu.open && s.game.me is .Some(_)
+    f.view_deg = s.menu.settings.view_deg
+    if s.menu.settings.show_fps { f.text("${f.fps} fps", f.w - 80.0, 20.0, 14.0, render.rgb(0x17303f)) }
+    if s.game.done_at > 0.0 {
+        let c = s.menu.controls
+        f.text_middle("${c.name_of("Next island", s.game.pad)}: next island     ${c.name_of("Play again", false)}: play again", f.h * 0.35 + 66.0, 16.0, render.rgb(0xd5ecf7))
+    }
+    s.menu.draw(mut f)
+}
+
+/// Loads everything and makes the game, starting with this island.
+pub fn create(mut a: render.Assets, number: u64) -> Session needs { render.Host } {
+    let menu = render.GameMenu.new(true)
+    menu.let_change(controls())
+    Session { game: Game.new(load(mut a), a.texts(), number), menu: move menu }
+}

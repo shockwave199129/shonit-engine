@@ -1,0 +1,14 @@
+/// The window, drawing and sound, through SDL3.
+Package {
+    name: "render"
+    deps: [
+        Dep { name: "engine" }
+        Dep { name: "math", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["render_*"]
+        common: Link { c_sources: ["render_host.c", "render_media.c", "render_model.c", "render_rays.c", "render_ship.c"], include_dirs: [".", "vendor/include"], c_flags: ["-std=c23", "-O2"] }
+        windows: Link { libs: ["SDL3"], lib_dirs: ["vendor/lib"] }
+        linux: Link { libs: ["SDL3"], ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"] }
+    }
+}

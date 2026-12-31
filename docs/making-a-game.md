@@ -1,0 +1,168 @@
+# Making a game
+
+## Make a game
+
+Copy `games/dungeon` to `games/mygame`. In `package.blood`, change `dungeon` to `mygame`. Delete the
+copied tests, then replace `main.blood` with:
+
+```blood
+namespace mygame
+
+pub struct Game { x: f32 = 100.0 }
+
+fn update(mut g: Game, i: engine.Input, mut _a: render.Audio) -> engine.Next {
+    if i.pressed(.Escape) { return .Quit }
+    g.x += i.axis_x() * 4.0
+    .Continue
+}
+
+fn draw(g: Game, mut s: render.Scene) {
+    s.rect(g.x, 200.0, 40.0, 40.0, render.rgb(0xff8844))
+    s.text("Hello", 20.0, 20.0, 24.0, render.rgb(0xffffff))
+}
+
+pub fn main() -> u8 {
+    provide { render.Host } {
+        render.play<Game>("My game", 800, 600, [], { mut _a => Game {} }, update, draw)
+    }
+}
+```
+
+Run `blood pkg lock`, then `blood build mygame.main -o mygame.exe`. `update` runs 60 times a second.
+`draw` only lists what to show. Load meshes, pictures and sounds in the function before `update`, as the
+example games do:
+
+```
+let hero = a.pixel_file("games/mygame/assets/hero.png")   // PNG, JPG, BMP or TGA
+let song = a.sound_file("games/mygame/assets/music.ogg")  // OGG or WAV
+```
+
+Then draw with `s.picture(hero, ...)`, and in `update` call `a.play(sound)` or `a.music(song, 0.4)`.
+Dungeon's hero and slime are small PNG files, so you can repaint them in any picture editor.
+
+## Use 3D models
+
+Put `.glb` or `.gltf` files in your game's folder, such as `games/mygame/models`. Load them before the game starts:
+
+```
+let hall = a.model_file("games/mygame/models/hall.glb", 0.0)    // as large as in the file
+let robot = a.model_file("games/mygame/models/robot.glb", 1.7)  // 1.7 high, standing on the ground
+```
+
+In `draw`, show one with `s.model(hall, math.Mat4.IDENTITY)`. For a character, keep an `engine.Motion` in
+your game: `Motion.new("Idle")`, then in `update` call `motion.play("Run")` or
+`motion.play_once("Punch", 0.7)`, and `motion.step(1.0)` once. Draw it with `s.character(robot, place,
+motion)`. One animation flows into the next. A wrong name stops the game with a list of the right ones.
+
+`s.figure(render.Figure { ... })` can do more: `arms` is a second motion for the upper body, so that a
+character aims while its legs run, `lean` bends it to aim up or down, and `tint` colours it. See the hero
+and the reapers in `games/archer/game/game.blood`.
+
+For people, a material can carry the mark `"extras": {"surfaces": "..."}`. Its metal and roughness picture then
+also says where there is skin (red) and hair (alpha), and those are lit as skin, hair and cloth. Pictures of
+models with bones can be up to 4096 pixels wide, others up to 2048.
+
+Models have no walls of their own. The showroom's are boxes in `games/showroom/levels/hall.json`, and `tools/hall.py` builds
+its hall from those.
+
+A model in a folder called `own`, such as `games/mygame/models/own/robot.glb`, takes the place of `robot.glb`. Git leaves
+those folders out, so they are for models that you may use but not hand out. Exported games take them along instead of the usual ones.
+
+## Entities
+
+Everything on an island is an entity made of the same components. A thing in a level file can have any
+of them, and takes the rest from its kind in `things.json`:
+
+| Component | Example | What it does |
+|---|---|---|
+| `look` | `[{"mesh": "box", "color": "#c98b4b"}]` | What it looks like: one or more meshes. `at` and `size` place each one |
+| `body` | `{"how": "solid", "size": [1, 1, 1]}` | `solid` to stand on, `mover` to fall and walk, `touch` to notice being touched |
+| `path` | `{"to": [6, 0.5, -10], "seconds": 3}` | Travels there and back, carrying whoever stands on it |
+| `spin` | `115` | Turns, in degrees a second |
+| `bob` | `0.08` | Floats up and down |
+| `name` | `"lift"` | Lets code find this one thing |
+
+So this turns any block into a lift: `{"kind": "block", "at": [3, 0, 3], "size": [2, 1, 2], "path":
+{"to": [3, 5, 3], "seconds": 2}}`.
+
+In code, `engine.World` holds the entities: `world.step()` moves them, `world.touched_by(me)` says what
+was touched, `world.edit(id, ...)` changes one, and `scene.draw_world(world)` draws them all. See
+`games/crystal/game/game.blood`. Dungeon is simple enough not to use it.
+
+In your own game, pass the file names where the starter game has `[]`. Read them with `a.text(0)` while
+loading, and look for `i.new_text(0)` in `update` to follow changes.
+
+## Physics
+
+Give a body `"how": "loose"` and it falls, stacks, tumbles and can be pushed:
+
+```
+{"kind": "ball", "look": [{"mesh": "ball"}],
+ "body": {"how": "loose", "shape": "ball", "weight": 6, "bounce": 0.7, "grip": 0.6}}
+```
+
+`shape` is `box`, `ball` or `tube`, `weight` is in kilograms, `bounce` goes from 0 to 1, and `grip` from 0
+(ice) up. `"tilt": [20, 0, 0]` on a thing leans it, which makes a slope out of a block. Movers walk up
+slopes of up to 50 degrees and steps of up to 35 cm, ride lifts and shove loose things.
+
+In code, add `Dep { name: "physics", allow_ffi: true }`, provide `physics.Solver` in `main`, and call
+`physics.step(mut world)` in place of `world.step()`. Then:
+
+| Call | What it does |
+|---|---|
+| `world.make("ball", place)` | Adds a thing of a kind from the file of kinds |
+| `world.edit(id, { mut e => e.vel = ... })` | Pushes or throws it |
+| `world.blast(place, 7.0, 11.0)` | An explosion |
+| `world.hits` | What hit what in this step, and how hard, for sounds |
+| `physics.look(world, a, b, me)` | The first thing on a line, for shots, cameras and guards |
+
+A thousand crates in motion take about 2 ms a step.
+
+## Particles and pathfinding
+
+`render.Particles` holds sparks, dust, smoke and fire. Make one while loading, call
+`parts.add(place, render.Burst.sparks())`, `parts.step()` in `update`, and `scene.draw_particles(parts)` after
+setting the camera. Every number of a `Burst` can be changed. `a.glow(texture, 5.0)` makes anything shine.
+
+`engine.Paths.new(world, reach, cell, wide)` makes a map of where walkers fit. `paths.lead_to(goal)` works
+out the ways to one goal, and `paths.way(place)` gives the direction from any place. One map serves any
+number of enemies.
+
+`scene.hold_mouse = true` lets the mouse turn the view without dragging. `scene.project(place)` says where a
+3D place is in the window, for bars and names.
+
+## Menu, settings and saved games
+
+`render.GameMenu` is a ready-made menu. Keep one in your game, give it each step first with
+`menu.update(input)`, and stand still while `menu.open`. It says what the player wants: `.Save { slot }`,
+`.Load { slot }`, `.Restart` or `.Quit`. Draw it last with `menu.draw(mut scene)`. `audio.use(menu.settings)`
+and `scene.use(menu.settings)` make the settings count.
+
+Saving is yours, because only you know what there is to save. Put it in a struct with
+`@derive(std.Json)`. `world.save()` gives every entity's place and speed for it, and `world.restore(...)`
+puts a freshly loaded level back. The end of `games/crystal/game/game.blood` is a short example.
+
+A new save is written completely before it replaces the old one, which stays as a spare, so a crash or a
+power cut does not cost both. While you make a game these files
+are plain text. An exported game locks them, so that players cannot change them.
+
+## Let players change the keys
+
+Write the game with its usual keys, such as `i.pressed(.Space)`. List them once, when the game starts:
+
+```blood
+menu.let_change([
+    engine.Control.new("Jump", .Space, .PadA)
+    engine.Control.new("Shoot", .MouseLeft, .PadRightTrigger)
+])
+```
+
+Then read the input through the menu in each step, after `menu.update`:
+
+```blood
+let i = menu.controls.translate(i)
+```
+
+"Change the controls" now appears in Settings. Whatever key the player picks for jumping, your game sees `.Space`.
+For texts on the screen, `menu.controls.name_of("Jump", false)` gives the key's name, or the gamepad button's with `true`.
+Escape, F3, F5, F9, F11 and the gamepad's Start keep their use.

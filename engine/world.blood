@@ -1,0 +1,200 @@
+/// Collisions, tile maps and random numbers. Nothing here needs a window, so game rules built on
+/// it can be tested directly.
+namespace engine
+
+/// A 2D box: top-left corner and size.
+@derive(Copy, Eq)
+pub struct Rect { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+pub fn Rect.overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+pub fn Rect.center(r: Rect) -> (f32, f32) { (r.x + r.w * 0.5, r.y + r.h * 0.5) }
+
+pub fn distance(ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    std.f32.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by))
+}
+
+/// A grid of one-byte tiles.
+pub struct TileMap { pub cols: i64, pub rows: i64, pub tile: f32, priv cells: Vec<u8> }
+
+/// Builds a map from rows of text, one character per tile. Short rows are padded with spaces.
+pub fn TileMap.from_rows(rows: [str], tile: f32) -> TileMap {
+    let cols: u64 = 0
+    for r in rows { if r.len() > cols { cols = r.len() } }
+    let cells: Vec<u8> = []
+    for r in rows {
+        let bytes = std.bytes.of_str(r)
+        for i in 0..cols { cells.push(if i < bytes.len() { bytes[i] } else { 32u8 }) }
+    }
+    TileMap { cols: cols.to_i64(), rows: rows.len().to_i64(), tile, cells: move cells }
+}
+
+/// The map as rows of text again, for saved games.
+pub fn TileMap.to_rows(m: TileMap) -> Vec<str> {
+    let rows: Vec<str> = []
+    let wide = m.cols.to_u64()
+    for r in 0..m.rows.to_u64() { rows.push(std.text.from_utf8_lossy(m.cells.view_of()[r * wide..(r + 1) * wide])) }
+    move rows
+}
+
+/// The tile at a column and row, or `.None` outside the map.
+pub fn TileMap.at(m: TileMap, col: i64, row: i64) -> Option<u8> {
+    if col < 0 || row < 0 || col >= m.cols || row >= m.rows { return .None }
+    .Some(m.cells[(row * m.cols + col).to_u64()])
+}
+
+pub fn TileMap.set(mut m: TileMap, col: i64, row: i64, v: u8) {
+    if col < 0 || row < 0 || col >= m.cols || row >= m.rows { return }
+    m.cells[(row * m.cols + col).to_u64()] = v
+}
+
+pub fn TileMap.cell_of(m: TileMap, x: f32, y: f32) -> (i64, i64) {
+    (std.f32.floor(x / m.tile).to_i64(), std.f32.floor(y / m.tile).to_i64())
+}
+
+/// True when `r` touches a wall (`#`) or the outside of the map.
+pub fn TileMap.blocked(m: TileMap, r: Rect) -> bool {
+    let (c0, r0) = m.cell_of(r.x, r.y)
+    let (c1, r1) = m.cell_of(r.x + r.w - 0.001, r.y + r.h - 0.001)
+    for row in r0..=r1 {
+        for col in c0..=c1 {
+            match m.at(col, row) {
+                .Some(35u8) => return true
+                .None => return true
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Moves `r` by `(dx, dy)`, sliding along walls. Each axis is tried in short steps, so a fast
+/// mover cannot jump through a wall.
+pub fn TileMap.slide(m: TileMap, r: Rect, dx: f32, dy: f32) -> Rect {
+    let far = std.num.max<f32>(dx.abs(), dy.abs())
+    let steps = std.f32.ceil(far / (m.tile * 0.25)).to_u64()
+    let out = r
+    if steps == 0 { return out }
+    let n = steps.to_f32()
+    for _ in 0..steps {
+        let tx = Rect { x: out.x + dx / n, ..out }
+        if !m.blocked(tx) { out = tx }
+        let ty = Rect { y: out.y + dy / n, ..out }
+        if !m.blocked(ty) { out = ty }
+    }
+    out
+}
+
+/// A 3D box: lowest corner and highest corner.
+@derive(Copy, Eq)
+pub struct Box3 { pub lo: math.Vec3, pub hi: math.Vec3 }
+
+/// A box standing on `y`, centred on `x` and `z`.
+pub fn Box3.standing(x: f32, y: f32, z: f32, w: f32, h: f32, d: f32) -> Box3 {
+    Box3 {
+        lo: math.Vec3.new(x - w * 0.5, y, z - d * 0.5)
+        hi: math.Vec3.new(x + w * 0.5, y + h, z + d * 0.5)
+    }
+}
+
+pub fn Box3.overlaps(a: Box3, b: Box3) -> bool {
+    a.lo.x < b.hi.x && b.lo.x < a.hi.x && a.lo.y < b.hi.y && b.lo.y < a.hi.y && a.lo.z < b.hi.z && b.lo.z < a.hi.z
+}
+
+pub fn Box3.moved(a: Box3, dx: f32, dy: f32, dz: f32) -> Box3 {
+    let d = math.Vec3.new(dx, dy, dz)
+    Box3 { lo: a.lo.add(d), hi: a.hi.add(d) }
+}
+
+/// How far along the way from `a` to `b` a straight line meets the box, from 0 to 1, or 1 when it does not.
+pub fn Box3.hit_by(box: Box3, a: math.Vec3, b: math.Vec3) -> f32 {
+    let d = b.sub(a)
+    let (enter, leave): (f32, f32) = (0.0, 1.0)
+    for (from, by, lo, hi) in [(a.x, d.x, box.lo.x, box.hi.x), (a.y, d.y, box.lo.y, box.hi.y), (a.z, d.z, box.lo.z, box.hi.z)] {
+        if by > -0.000001 && by < 0.000001 {
+            if from < lo || from > hi { return 1.0 }
+            continue
+        }
+        let (p, q) = ((lo - from) / by, (hi - from) / by)
+        enter = std.num.max<f32>(enter, std.num.min<f32>(p, q))
+        leave = std.num.min<f32>(leave, std.num.max<f32>(p, q))
+    }
+    if enter > leave { 1.0 } else { enter }
+}
+
+/// Where a moving 3D box ended up, and whether it is resting on something.
+@derive(Copy, Eq)
+pub struct Moved { pub body: Box3, pub grounded: bool, pub hit_head: bool }
+
+/// Moves `body` through solid boxes above a floor at `floor_y`, sliding along whatever it hits.
+pub fn slide3(body: Box3, dx: f32, dy: f32, dz: f32, solids: [Box3], floor_y: f32) -> Moved {
+    let b = body
+    let far = std.num.max<f32>(dx.abs(), std.num.max<f32>(dy.abs(), dz.abs()))
+    let steps = std.num.max<u64>(1, std.f32.ceil(far / 0.1).to_u64())
+    let n = steps.to_f32()
+    let grounded = false
+    let head = false
+    for _ in 0..steps {
+        let tx = b.moved(dx / n, 0.0, 0.0)
+        if !hits(tx, solids) { b = tx }
+        let tz = b.moved(0.0, 0.0, dz / n)
+        if !hits(tz, solids) { b = tz }
+        let ty = b.moved(0.0, dy / n, 0.0)
+        if ty.lo.y <= floor_y {
+            b = b.moved(0.0, floor_y - b.lo.y, 0.0)
+            grounded = true
+        } else if hits(ty, solids) {
+            if dy <= 0.0 {
+                grounded = true
+                b = b.moved(0.0, top_under(ty, b.lo.y, solids) - b.lo.y, 0.0)
+            } else {
+                head = true
+            }
+        } else {
+            b = ty
+        }
+    }
+    Moved { body: b, grounded, hit_head: head }
+}
+
+/// The highest top that `b` has sunk into but that was not above its feet before, so that it can stand
+/// exactly there.
+priv fn top_under(b: Box3, feet: f32, solids: [Box3]) -> f32 {
+    let high = b.lo.y
+    for s in solids { if b.overlaps(s) && s.hi.y <= feet + 0.001 && s.hi.y > high { high = s.hi.y } }
+    // Already inside something: stay where it was.
+    if high == b.lo.y { feet } else { high }
+}
+
+priv fn hits(b: Box3, solids: [Box3]) -> bool {
+    for s in solids { if b.overlaps(s) { return true } }
+    false
+}
+
+/// A small repeatable random generator: the same seed always gives the same game.
+@derive(Copy)
+pub struct Rng { priv s: u64 }
+
+pub fn Rng.new(seed: u64) -> Rng { Rng { s: seed ^ 0x9e3779b97f4a7c15u64 } }
+
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u64 {
+    r.s = r.s + 0x9e3779b97f4a7c15u64
+    let z = r.s
+    z = (z ^ (z >> 30u64)) * 0xbf58476d1ce4e5b9u64
+    z = (z ^ (z >> 27u64)) * 0x94d049bb133111ebu64
+    z ^ (z >> 31u64)
+}
+
+/// A dice roll from 1 to `sides`.
+pub fn Rng.die(mut r: Rng, sides: u64) -> i64 {
+    if sides == 0 { return 0 }
+    (r.next() % sides).to_i64() + 1
+}
+
+/// A number from `lo` up to `hi`.
+pub fn Rng.range(mut r: Rng, lo: f32, hi: f32) -> f32 {
+    lo + (r.next() >> 40u64).to_f32() / 16777216.0 * (hi - lo)
+}

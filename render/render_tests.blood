@@ -1,0 +1,366 @@
+/// These draw into a hidden window and read the GPU's pixels back, or mix sound without speakers.
+namespace render.tests
+
+priv fn plain(hex: u32) -> render.Image { render.Image.paint(4, 4, { (_x: u64, _y: u64) -> u32 => hex }) }
+
+/// The pixel at a fraction of the way across and down, as red, green, blue.
+priv fn pixel(i: render.Image, fx: f32, fy: f32) -> (u8, u8, u8) {
+    let x = (i.w.to_f32() * fx).to_u64()
+    let y = (i.h.to_f32() * fy).to_u64()
+    let at = (y * i.w + x) * 4
+    (i.pixels[at], i.pixels[at + 1], i.pixels[at + 2])
+}
+
+priv fn at(x: f32, y: f32, z: f32) -> math.Mat4 { math.Mat4.from_translation(math.Vec3.new(x, y, z)) }
+
+/// Red and blue boxes with a white one, seen straight on in full light.
+priv fn shot(build: |mut render.Scene, render.MeshId, render.TextureId| -> ()) -> render.Image needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let box = a.mesh(render.MeshData.box(1.0, 1.0, 1.0))
+    let white = a.image(plain(0xffffff))
+    render.open("test", 200, 100, true, a)?
+    defer render.Host.close()
+    let s = render.Scene.new()
+    s.eye = math.Vec3.new(0.0, 0.0, 5.0)
+    s.ambient = 1.0
+    s.sky = 0x000000
+    build(mut s, box, white)
+    render.show(s)?
+    render.read()?
+}
+
+test "an empty frame is all sky" {
+    let i = provide { render.Host } { shot({ mut s, _b, _w => s.sky = 0x204060 })? }
+    assert i.w == 200 && i.h == 100
+    assert pixel(i, 0.5, 0.5) == (0x20u8, 0x40u8, 0x60u8) && pixel(i, 0.01, 0.99) == (0x20u8, 0x40u8, 0x60u8)
+}
+
+test "the nearer box hides the farther one in either drawing order" {
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.draw(b, w, at(0.0, 0.0, 1.0), 0xff0000)
+        s.draw(b, w, at(0.0, 0.0, -1.0), 0x0000ff)
+    })? }
+    assert pixel(i, 0.5, 0.5) == (255u8, 0u8, 0u8)
+    let j = provide { render.Host } { shot({ mut s, b, w =>
+        s.draw(b, w, at(0.0, 0.0, -1.0), 0x0000ff)
+        s.draw(b, w, at(0.0, 0.0, 1.0), 0xff0000)
+    })? }
+    assert pixel(j, 0.5, 0.5) == (255u8, 0u8, 0u8)
+}
+
+priv fn turned(a: f32) -> math.Mat4 {
+    math.Mat4.from_axis_angle(math.Vec3.new(0.0, 1.0, 0.0), a).mul(math.Mat4.from_scale(math.Vec3.new(3.0, 1.0, 0.1)))
+}
+
+test "boxes that cut through each other each show their nearer part" {
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.draw(b, w, turned(0.5), 0xff0000)
+        s.draw(b, w, turned(-0.5), 0x0000ff)
+    })? }
+    // Turning anticlockwise from above brings the left end nearer.
+    let left = pixel(i, 0.42, 0.5)
+    let right = pixel(i, 0.58, 0.5)
+    assert left != right
+    assert (left == (255u8, 0u8, 0u8) || left == (0u8, 0u8, 255u8)) && (right == (255u8, 0u8, 0u8) || right == (0u8, 0u8, 255u8))
+}
+
+test "up is up, right is right and pictures are the right way round" {
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.draw(b, w, at(-1.5, 0.0, 0.0), 0xff0000)
+        s.draw(b, w, at(0.0, 1.5, 0.0), 0x00ff00)
+    })? }
+    assert pixel(i, 0.36, 0.5) == (255u8, 0u8, 0u8) && pixel(i, 0.64, 0.5) == (0u8, 0u8, 0u8)
+    assert pixel(i, 0.5, 0.2) == (0u8, 255u8, 0u8) && pixel(i, 0.5, 0.8) == (0u8, 0u8, 0u8)
+
+    let a = render.Assets.new()
+    let box = a.mesh(render.MeshData.box(4.0, 4.0, 4.0))
+    // Red top left, green top right, blue below.
+    let flag = a.image(render.Image.paint(64, 64, { (x: u64, y: u64) -> u32 => if y >= 32 { 0x0000ff } else if x < 32 { 0xff0000 } else { 0x00ff00 } }))
+    let j = provide { render.Host } {
+        render.open("test", 100, 100, true, a)?
+        defer render.Host.close()
+        let s = render.Scene.new()
+        s.eye = math.Vec3.new(0.0, 0.0, 6.0)
+        s.ambient = 1.0
+        s.draw(box, flag, math.Mat4.IDENTITY, 0xffffff)
+        render.show(s)?
+        render.read()?
+    }
+    assert pixel(j, 0.3, 0.3) == (255u8, 0u8, 0u8) && pixel(j, 0.7, 0.3) == (0u8, 255u8, 0u8) && pixel(j, 0.5, 0.7) == (0u8, 0u8, 255u8)
+}
+
+test "a side facing the sun is brighter than one facing away" {
+    let front = provide { render.Host } { shot({ mut s, b, w =>
+        s.ambient = 0.2
+        s.sun = math.Vec3.new(0.0, 0.0, 1.0)
+        s.draw(b, w, math.Mat4.IDENTITY, 0xffffff)
+    })? }
+    let back = provide { render.Host } { shot({ mut s, b, w =>
+        s.ambient = 0.2
+        s.sun = math.Vec3.new(0.0, 0.0, -1.0)
+        s.draw(b, w, math.Mat4.IDENTITY, 0xffffff)
+    })? }
+    let (bright, _, _) = pixel(front, 0.5, 0.5)
+    let (dark, _, _) = pixel(back, 0.5, 0.5)
+    assert bright == 255 && dark == 51
+}
+
+test "a mesh that names a missing corner is refused, and the renderer can open again" {
+    let a = render.Assets.new()
+    let _ = a.mesh(render.MeshData { vertices: [0.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0], indices: [0u32, 1, 2] })
+    let why = provide { render.Host } { { render.open("test", 50, 50, true, a)?; "" } catch { render.Failed { why } => move why } }
+    assert why.contains("corner")
+    let i = provide { render.Host } { shot({ mut s, b, w => s.draw(b, w, math.Mat4.IDENTITY, 0x00ff00) })? }
+    assert pixel(i, 0.5, 0.5) == (0u8, 255u8, 0u8)
+}
+
+priv fn p(m: render.MeshData, i: u64) -> math.Vec3 {
+    let c = m.indices[i].to_u64() * 11
+    math.Vec3.new(m.vertices[c], m.vertices[c + 1], m.vertices[c + 2])
+}
+
+test "every built shape is closed and faces outwards" {
+    let middle = math.Vec3.new(0.0, 0.5, 0.0)
+    for m in [render.MeshData.tube(0.5, 0.3, 1.0, 7), render.MeshData.tube(0.5, 0.0, 1.0, 6), render.MeshData.tube(0.0, 0.5, 1.0, 6)] { outwards(m, middle) }
+    for m in [render.MeshData.box(2.0, 1.0, 3.0), render.MeshData.ball(1.0, 6)] { outwards(m, math.Vec3.ZERO) }
+    assert render.MeshData.box(2.0, 1.0, 3.0).indices.len() == 36
+}
+
+priv fn outwards(m: render.MeshData, middle: math.Vec3) needs { std.test.Asserts } {
+    // The outward volume of a closed shape's triangles is positive, and so is each one here.
+    for t in 0..m.indices.len() / 3 {
+        let (a, b, c) = (p(m, t * 3), p(m, t * 3 + 1), p(m, t * 3 + 2))
+        let n = b.sub(a).cross(c.sub(a))
+        assert n.dot(a.add(b).add(c).scale(0.3333333).sub(middle)) > 0.0
+        // The light uses the stored direction, so it has to agree.
+        let k = m.indices[t * 3].to_u64() * 11
+        assert n.dot(math.Vec3.new(m.vertices[k + 3], m.vertices[k + 4], m.vertices[k + 5])) > 0.0
+    }
+}
+
+test "copies are grouped by mesh and texture, and none is lost" {
+    let a = render.Assets.new()
+    let one = a.mesh(render.MeshData.box(1.0, 1.0, 1.0))
+    let two = a.mesh(render.MeshData.floor(1.0, 1.0))
+    let white = a.image(plain(0xffffff))
+    let s = render.Scene.new()
+    for n: u64 in 0..6 { s.draw(if n % 2 == 0 { one } else { two }, white, at(n.to_f32(), 0.0, 0.0), 0xffffff) }
+    let b = s.batched()
+    assert b.batches == [1u32, 1, 0, 3, 0, 2, 1, 3, 3, 0]
+    assert b.copies.len() == 120
+    // The x position of each copy, in its new place.
+    for (n, x) in [(0u64, 0.0f32), (1, 2.0), (2, 4.0), (3, 1.0), (4, 3.0), (5, 5.0)] { assert b.copies[n * 20 + 12] == x }
+}
+
+test "each copy keeps its own place and colour when drawn together" {
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.draw(b, w, at(-1.5, 0.0, 0.0), 0xff0000)
+        s.draw(b, w, at(0.0, 0.0, 0.0), 0x00ff00)
+        s.draw(b, w, at(1.5, 0.0, 0.0), 0x0000ff)
+    })? }
+    assert pixel(i, 0.36, 0.5) == (255u8, 0u8, 0u8) && pixel(i, 0.5, 0.5) == (0u8, 255u8, 0u8) && pixel(i, 0.64, 0.5) == (0u8, 0u8, 255u8)
+}
+
+test "slanted edges are smoothed" {
+    let i = provide { render.Host } { shot({ mut s, b, w => s.draw(b, w, math.Mat4.from_axis_angle(math.Vec3.new(0.0, 0.0, 1.0), 0.4), 0xffffff) })? }
+    let between: u64 = 0
+    for p: u64 in 0..i.w * i.h {
+        let v = i.pixels[p * 4]
+        if v > 0 && v < 255 { between += 1 }
+    }
+    assert between > 20
+}
+
+test "light on a stretched shape follows its real slope" {
+    // A 45 degree side squashed flat faces almost straight up, so an overhead sun lights it fully.
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.ambient = 0.0
+        s.sun = math.Vec3.new(0.0, 1.0, 0.0)
+        s.eye = math.Vec3.new(0.0, 5.0, 1.0)
+        let turned = math.Mat4.from_axis_angle(math.Vec3.new(1.0, 0.0, 0.0), 0.7853982)
+        s.draw(b, w, math.Mat4.from_scale(math.Vec3.new(3.0, 0.1, 3.0)).mul(turned), 0xffffff)
+    })? }
+    let (v, _, _) = pixel(i, 0.5, 0.45)
+    assert v > 245
+}
+
+test "2D shapes draw over 3D, later over earlier, and see-through colours mix" {
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.w = 200.0
+        s.h = 100.0
+        s.draw(b, w, math.Mat4.IDENTITY, 0xff0000)
+        s.rect(0.0, 0.0, 200.0, 50.0, render.rgb(0x00ff00))
+        s.rect(0.0, 0.0, 100.0, 100.0, render.rgba(0x000000, 0.5))
+    })? }
+    assert pixel(i, 0.75, 0.25) == (0u8, 255u8, 0u8)
+    let (_, g, _) = pixel(i, 0.25, 0.25)
+    assert g >= 126 && g <= 129
+    let (r, _, _) = pixel(i, 0.52, 0.55)
+    assert r == 255
+}
+
+test "the 2D camera puts its point in the middle, and pictures flip and keep their holes" {
+    let a = render.Assets.new()
+    let two = a.image(render.Image.from_rows(["rg", "r."], [(114u8, 0xff0000u32), (103u8, 0x00ff00u32)]))
+    let i = provide { render.Host } {
+        render.open("test", 200, 100, true, a)?
+        defer render.Host.close()
+        let s = render.Scene.new()
+        s.w = 200.0
+        s.h = 100.0
+        s.sky = 0x0000ff
+        s.camera(10.0, 10.0, 2.0)
+        s.picture(two, 0.0, 0.0, 20.0, 20.0, false, render.rgb(0xffffff))
+        s.picture(two, 30.0, 0.0, 20.0, 20.0, true, render.rgb(0xffffff))
+        render.show(s)?
+        render.read()?
+    }
+    // The first picture covers 80 to 120 across and 30 to 70 down.
+    assert pixel(i, 0.45, 0.4) == (255u8, 0u8, 0u8) && pixel(i, 0.55, 0.4) == (0u8, 255u8, 0u8)
+    assert pixel(i, 0.55, 0.6) == (0u8, 0u8, 255u8) && pixel(i, 0.38, 0.4) == (0u8, 0u8, 255u8)
+    assert pixel(i, 0.75, 0.4) == (0u8, 255u8, 0u8) && pixel(i, 0.85, 0.4) == (255u8, 0u8, 0u8)
+}
+
+test "text is drawn where it is asked for, and wider text measures wider" {
+    let i = provide { render.Host } { shot({ mut s, _b, _w =>
+        s.w = 200.0
+        s.h = 100.0
+        s.text("HHH", 100.0, 20.0, 40.0, render.rgb(0xffffff))
+    })? }
+    let (inside, outside): (u64, u64) = (0, 0)
+    for n: u64 in 0..i.w * i.h {
+        if i.pixels[n * 4] < 200 { continue }
+        let (x, y) = (n % i.w, n / i.w)
+        if x >= 100 && x <= 100 + render.text_width("HHH", 40.0).to_u64() + 1 && y >= 20 && y <= 70 { inside += 1 } else { outside += 1 }
+    }
+    assert inside > 300 && outside == 0
+    assert render.text_width("WW", 20.0) > render.text_width("ii", 20.0)
+    assert render.text_width("", 20.0) == 0.0 && render.text_width("₹é…", 20.0) > 0.0
+    // A letter the font does not have shows as a question mark.
+    assert render.text_width("漢", 20.0) == render.text_width("?", 20.0)
+}
+
+test "fog hides far things in the sky colour" {
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.sky = 0x112233
+        s.fog = 20.0
+        s.draw(b, w, at(0.0, 0.0, -30.0).mul(math.Mat4.from_scale(math.Vec3.new(20.0, 20.0, 1.0))), 0xffffff)
+    })? }
+    assert pixel(i, 0.5, 0.5) == (0x11u8, 0x22u8, 0x33u8)
+}
+
+test "a see-through box shows what is behind it, whatever the order" {
+    let i = provide { render.Host } { shot({ mut s, b, w =>
+        s.draw_clear(b, w, at(0.0, 0.0, 1.0), 0x000000, 0.5)
+        s.draw(b, w, at(0.0, 0.0, -1.0).mul(math.Mat4.from_scale(math.Vec3.new(3.0, 3.0, 1.0))), 0xff0000)
+    })? }
+    let (r, _, _) = pixel(i, 0.5, 0.5)
+    assert r >= 126 && r <= 129
+}
+
+test "an obj file loads, and faces with missing points are skipped" {
+    let m = render.MeshData.from_obj("# square\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1/1/1 2/2/1 3/3/1 4/4/1\nf -4 -3 -2\nf 1 2 9\n")
+    assert m.indices.len() == 9
+}
+
+/// Loads one constant sound and hands the mixer's first stereo pairs to `check`.
+priv fn mixed(pairs: u64, ask: |render.SoundId, mut render.Audio| -> ()) -> Vec<f32> needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let flat = a.sound(render.SoundData.make(0.1, { _t => 0.5 }))
+    render.open("test", 32, 32, true, a)?
+    defer render.Host.close()
+    let audio = render.Audio.new()
+    ask(flat, mut audio)
+    audio.send()
+    let out: Vec<f32> = Vec.filled<f32>(pairs * 2, 0.0)
+    assert render.Host.mix(mut out.view_of_mut()) == 1
+    move out
+}
+
+priv fn close_to(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "a sound plays once, at its volume and side, then stops" {
+    let out = provide { render.Host } { mixed(6000, { s, mut a => a.play_as(s, 0.5, 1.0, 1.0) })? }
+    assert close_to(out[2000], 0.0) && close_to(out[2001], 0.25)
+    // It lasts a tenth of a second, which is 4800 pairs.
+    assert out[9700] == 0.0 && out[9701] == 0.0
+}
+
+test "a higher pitch is shorter, and sounds add up without passing the limit" {
+    let out = provide { render.Host } { mixed(4000, { s, mut a => a.play_as(s, 1.0, 2.0, 0.0) })? }
+    assert close_to(out[2000], 0.5) && out[2 * 2500] == 0.0
+    let loud = provide { render.Host } { mixed(1000, { s, mut a => for _ in 0..20 { a.play(s) } })? }
+    assert loud[500] > 0.95 && loud[500] <= 1.0
+}
+
+test "music repeats, is not started over by asking again, and muting silences it" {
+    let out = provide { render.Host } { mixed(20000, { s, mut a =>
+        a.music(s, 0.5)
+        a.music(s, 0.5)
+    })? }
+    // Still going after four times its length, and only one copy of it.
+    assert close_to(out[2 * 15000], 0.25)
+    let quiet = provide { render.Host } { mixed(1000, { s, mut a =>
+        a.music(s, 1.0)
+        a.muted = true
+    })? }
+    assert quiet[500] == 0.0
+}
+
+test "more sounds than the mixer can play are dropped, not crashed on" {
+    let out = provide { render.Host } { mixed(100, { s, mut a => for _ in 0..500 { a.play(s) } })? }
+    assert out[50] <= 1.0
+}
+
+priv fn why_not(a: render.Assets) -> str needs { render.Host } {
+    { render.open("test", 32, 32, true, a)?; "" } catch { render.Failed { why } => move why }
+}
+
+test "a missing or wrong file is refused with its name" {
+    let gone = render.Assets.new()
+    let _ = gone.image_file("no/such.png")
+    let wrong = render.Assets.new()
+    let _ = wrong.image_file("package.lock")
+    let mute = render.Assets.new()
+    let _ = mute.sound_file("package.lock")
+    let (a, b, c) = provide { render.Host } { (why_not(gone), why_not(wrong), why_not(mute)) }
+    assert a.contains("no/such.png") && b.contains("package.lock") && c.contains("package.lock")
+}
+
+test "a picture file shows its real colours and see-through parts" {
+    let a = render.Assets.new()
+    let hero = a.pixel_file("games/dungeon/assets/hero.png")
+    let i = provide { render.Host } {
+        render.open("test", 80, 100, true, a)?
+        defer render.Host.close()
+        let s = render.Scene.new()
+        s.w = 80.0
+        s.h = 100.0
+        s.sky = 0x123456
+        s.picture(hero, 0.0, 0.0, 80.0, 100.0, false, render.rgb(0xffffff))
+        render.show(s)?
+        render.read()?
+    }
+    // The hero is 8 by 10 squares: a see-through corner, and hair along the top.
+    assert pixel(i, 0.05, 0.05) == (0x12u8, 0x34u8, 0x56u8) && pixel(i, 0.45, 0.05) == (0x8au8, 0x5au8, 0x2bu8)
+}
+
+test "the picture shrinks when frames are late, and grows back when there is time" {
+    let p = render.Pace.new()
+    for _ in 0..5 { p.second(60.0, true) }
+    assert p.size == 1.0
+    // One small dip is let through; a second one counts.
+    p.second(52.0, true)
+    assert p.size == 1.0
+    p.second(52.0, true)
+    assert p.size < 0.96 && p.size > 0.8
+    for _ in 0..12 { p.second(7.0, true) }
+    assert p.size == 0.5
+    for _ in 0..200 { p.second(60.0, true) }
+    assert p.size == 1.0
+    // Without waiting for the screen, 60 is not yet enough to grow.
+    p.second(30.0, false)
+    let small = p.size
+    for _ in 0..50 { p.second(61.0, false) }
+    assert p.size == small
+}

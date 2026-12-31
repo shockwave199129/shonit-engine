@@ -1,0 +1,10 @@
+/// The program for players. The game itself is in the folder "game".
+namespace showroom
+
+pub fn main() -> u8 {
+    provide { render.Host, physics.Solver } {
+        render.play<showroom.game.Game>("Showroom", 1280, 720, showroom.game.FILES, { mut a => 
+            showroom.game.create(mut a)
+        }, { mut g, i, mut a => showroom.game.update(mut g, i, mut a) }, showroom.game.draw)
+    }
+}

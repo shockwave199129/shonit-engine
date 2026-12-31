@@ -1,0 +1,435 @@
+/// A game menu for keyboard, mouse and gamepad: resume, save, load, settings, restart and quit.
+///
+/// Give each step to `GameMenu.update` first. While it is `open`, leave the game standing still. It
+/// changes `settings` and keeps them by itself. Saving and loading are up to the game, because only the
+/// game knows what there is to save: `update` says what the player asked for.
+namespace render
+
+/// What the player asked for. Slot 0 is the quick save, and 1 to 3 are the ones in the menu.
+@derive(Copy, Eq)
+pub enum Wish { Nothing, Save { slot: u64 }, Load { slot: u64 }, Restart, Quit }
+
+@derive(Copy, Eq)
+priv enum Page { Main, Settings, Save, Load, Keys }
+
+/// What a row in the menu does.
+@derive(Copy)
+priv enum Does { Resume, Open { page: Page }, Slot { slot: u64 }, Restart, Quit, Back, Slide { n: u64 }, Flip { n: u64 }, Bind { n: u64 }, Usual }
+
+priv struct Row {
+    label: str
+    value: str = ""
+    /// For controls: the gamepad button.
+    other: str = ""
+    does: Does
+    /// For sliders, from 0 to 1.
+    full: f32 = -1.0
+    off: bool = false
+}
+
+pub struct GameMenu {
+    pub open: bool = false
+    pub settings: Settings = Settings {}
+    /// Whether this game can be saved.
+    pub saves: bool = true
+    /// For 2D games: leaves out the settings that only change 3D.
+    pub flat: bool = false
+    /// What the player can change keys for. Set it with `let_change`, and read input through its `translate`.
+    pub controls: engine.Controls = engine.Controls.new()
+    /// Which of the two keys of a control is picked, and whether the next key goes there.
+    priv on_pad: bool = false
+    priv waiting: bool = false
+    /// Whether the card has ray tracing hardware.
+    priv hardware: bool = false
+    priv page: Page = .Main
+    priv at: u64 = 0
+    /// When each slot was saved, or nothing.
+    priv slots: Vec<str> = ["", "", "", ""]
+    priv note: str = ""
+    priv note_left: u64 = 0
+    /// How long a direction has been held, for sliders and long lists.
+    priv held: u64 = 0
+    priv pushed_x: f32 = 0.0
+    priv pushed_y: f32 = 0.0
+    priv sliding: bool = false
+    /// The row that has to be picked a second time, because it would throw something away.
+    priv asked: Option<u64> = Option.None
+}
+
+/// A menu with the player's settings and saved games from last time.
+pub fn GameMenu.new(saves: bool) -> GameMenu needs { Host } {
+    let m = GameMenu { settings: Settings.load(), saves }
+    m.look_up_slots()
+    move m
+}
+
+/// Lets the player change the keys for these. What was changed last time counts at once.
+pub fn GameMenu.let_change(mut m: GameMenu, move list: Vec<engine.Control>) {
+    m.controls.list = move list
+    m.controls.apply(m.settings.controls)
+}
+
+/// Shows a line of text for two seconds, menu or not.
+pub fn GameMenu.say(mut m: GameMenu, text: str) {
+    m.note = text.clone()
+    m.note_left = 120
+}
+
+priv fn file_of(slot: u64) -> str { if slot == 0 { "quick.sav" } else { "slot$slot.sav" } }
+
+priv fn GameMenu.look_up_slots(mut m: GameMenu) needs { Host } {
+    for n: u64 in 0..4 {
+        m.slots[n] = ""
+        if fetch(file_of(n), false) is .Some(text) { m.slots[n] = engine.lines_of(text)[0].clone() }
+    }
+}
+
+/// Keeps a game. `place` tells the player where they were, and `game` is the game's own text.
+pub fn GameMenu.save(mut m: GameMenu, slot: u64, place: str, game: str) needs { Host } {
+    let title = "$place, ${now()}"
+    let why = { store(file_of(slot), "$title\n$game")?; "" } catch { Failed { why } => move why }
+    m.say(if why.len() == 0 { "Saved" } else { "Could not save: $why" })
+    m.look_up_slots()
+}
+
+/// The text of a saved game, or `.None` when there is none. `spare` asks for the one before it, in case
+/// the first makes no sense.
+pub fn GameMenu.load(m: GameMenu, slot: u64, spare: bool) -> Option<str> needs { Host } {
+    let .Some(text) = fetch(file_of(slot), spare) else { return .None }
+    let bytes = std.bytes.of_str(text)
+    for n in 0..bytes.len() { if bytes[n] == 10 { return .Some(text[n + 1..text.len()].clone()) } }
+    .None
+}
+
+priv fn on_off(on: bool) -> str { if on { "On" } else { "Off" } }
+
+priv fn percent(v: f32) -> str { "${(v * 100.0 + 0.5).to_u64()}%" }
+
+priv const SLIDES: u64 = 6
+
+priv fn GameMenu.rows(m: GameMenu) -> Vec<Row> {
+    let o = m.settings
+    match m.page {
+        .Main => {
+            let rows: Vec<Row> = [Row { label: "Resume", does: .Resume }]
+            if m.saves {
+                rows.push(Row { label: "Save game", does: .Open { page: .Save } })
+                rows.push(Row { label: "Load game", does: .Open { page: .Load } })
+            }
+            rows.push(Row { label: "Settings", does: .Open { page: .Settings } })
+            rows.push(Row { label: "Restart", does: .Restart })
+            rows.push(Row { label: "Quit", does: .Quit })
+            move rows
+        }
+        .Settings => {
+            let rays = if o.rays == 0 { "Off" } else if o.rays == 1 { "On" } else if o.rays == 2 || !m.hardware { "Best" } else { "Hardware" }
+            let rows: Vec<Row> = [
+                Row { label: "Volume", value: percent(o.volume), does: .Slide { n: 0 }, full: o.volume }
+                Row { label: "Music", value: percent(o.music), does: .Slide { n: 1 }, full: o.music }
+                Row { label: "Sounds", value: percent(o.sounds), does: .Slide { n: 2 }, full: o.sounds }
+                Row { label: "Full screen", value: on_off(o.fullscreen), does: .Flip { n: 0 } }
+                Row { label: "Limit to the screen's speed", value: on_off(o.vsync), does: .Flip { n: 1 } }
+            ]
+            if !m.flat {
+                rows.push(Row { label: "Ray tracing", value: rays, does: .Flip { n: 2 } })
+                if m.hardware && o.rays == 3 { rows.push(Row { label: "Bouncing light", value: on_off(o.bounce), does: .Flip { n: 8 } }) }
+                rows.push(Row { label: "Shadows", value: on_off(o.shadows), does: .Flip { n: 3 } })
+                rows.push(Row { label: "3D sharpness", value: percent(o.sharpness), does: .Slide { n: 3 }, full: (o.sharpness - 0.5) * 2.0 })
+                rows.push(Row { label: "Keep 60 frames per second", value: on_off(o.smooth), does: .Flip { n: 7 } })
+                rows.push(Row { label: "Width of view", value: "${o.view_deg.to_u64()} deg", does: .Slide { n: 4 }, full: (o.view_deg - 40.0) / 60.0 })
+                rows.push(Row { label: "Looking speed", value: percent(o.look_speed), does: .Slide { n: 5 }, full: (o.look_speed - 0.2) / 2.8 })
+                rows.push(Row { label: "Upside down looking", value: on_off(o.flip_look), does: .Flip { n: 4 } })
+            }
+            rows.push(Row { label: "Gamepad shakes", value: on_off(o.rumble), does: .Flip { n: 5 } })
+            rows.push(Row { label: "Show frames per second", value: on_off(o.show_fps), does: .Flip { n: 6 } })
+            if m.controls.list.len() > 0 { rows.push(Row { label: "Change the controls", does: .Open { page: .Keys } }) }
+            rows.push(Row { label: "Back", does: .Back })
+            move rows
+        }
+        .Keys => {
+            let rows: Vec<Row> = []
+            for n in 0..m.controls.list.len() {
+                let c = m.controls.list[n]
+                let here = n == m.at && m.waiting
+                rows.push(Row { label: c.name.clone(), value: if here && !m.on_pad { "press one" } else { c.shown(false) }, other: if here && m.on_pad { "press one" } else { c.shown(true) }, does: .Bind { n } })
+            }
+            rows.push(Row { label: "Back to the usual controls", does: .Usual })
+            rows.push(Row { label: "Back", does: .Back })
+            move rows
+        }
+        .Save => {
+            let rows: Vec<Row> = []
+            for n: u64 in 1..4 { rows.push(Row { label: "Slot $n", value: if m.slots[n].len() > 0 { m.slots[n].clone() } else { "Empty" }, does: .Slot { slot: n } }) }
+            rows.push(Row { label: "Back", does: .Back })
+            move rows
+        }
+        .Load => {
+            let rows: Vec<Row> = []
+            for n: u64 in 0..4 {
+                let empty = m.slots[n].len() == 0
+                rows.push(Row { label: if n == 0 { "Quick save" } else { "Slot $n" }, value: if empty { "Empty" } else { m.slots[n].clone() }, does: .Slot { slot: n }, off: empty })
+            }
+            rows.push(Row { label: "Back", does: .Back })
+            move rows
+        }
+    }
+}
+
+/// Sets a slider to a part of its range.
+priv fn GameMenu.slide_to(mut m: GameMenu, n: u64, part: f32) {
+    let p = std.num.clamp<f32>(part, 0.0, 1.0)
+    match n {
+        0 => m.settings.volume = p
+        1 => m.settings.music = p
+        2 => m.settings.sounds = p
+        3 => m.settings.sharpness = 0.5 + p * 0.5
+        4 => m.settings.view_deg = std.f32.round(40.0 + p * 60.0)
+        _ => m.settings.look_speed = 0.2 + p * 2.8
+    }
+}
+
+priv fn GameMenu.flip(mut m: GameMenu, n: u64, back: bool) {
+    match n {
+        0 => m.settings.fullscreen = !m.settings.fullscreen
+        1 => m.settings.vsync = !m.settings.vsync
+        2 => {
+            // Only cards that have the hardware offer it.
+            let choices: u64 = if m.hardware { 4 } else { 3 }
+            m.settings.rays = (std.num.min<u64>(m.settings.rays, choices - 1) + if back { choices - 1 } else { 1 }) % choices
+        }
+        3 => m.settings.shadows = !m.settings.shadows
+        4 => m.settings.flip_look = !m.settings.flip_look
+        7 => m.settings.smooth = !m.settings.smooth
+        8 => m.settings.bounce = !m.settings.bounce
+        5 => m.settings.rumble = !m.settings.rumble
+        _ => m.settings.show_fps = !m.settings.show_fps
+    }
+}
+
+/// Where the rows are, from the window size: left, top, width, height of a row, and the text size.
+priv fn GameMenu.place(m: GameMenu, w: f32, h: f32) -> (f32, f32, f32, f32, f32) {
+    let count = m.rows().len().to_f32()
+    let row = std.num.min<f32>(std.num.max<f32>(h / 720.0, 0.7) * 38.0, h * 0.72 / count)
+    let wide = std.num.min<f32>(row * 16.0, w * 0.92)
+    ((w - wide) * 0.5, h * 0.55 - row * count * 0.5, wide, row, row * 0.5)
+}
+
+/// Sliders take up this part of a row, from here to the numbers.
+priv const BAR_FROM: f32 = 0.5
+priv const BAR_WIDE: f32 = 0.3
+
+/// The two columns of keys start here.
+priv const KEY_FROM: f32 = 0.42
+priv const PAD_FROM: f32 = 0.71
+
+priv fn GameMenu.go(mut m: GameMenu, page: Page) {
+    m.page = page
+    m.at = 0
+    m.sliding = false
+    m.waiting = false
+    m.asked = .None
+}
+
+/// Gives the picked control the next key that goes down.
+priv fn GameMenu.wait_for_key(mut m: GameMenu, i: engine.Input) needs { Host } {
+    if i.pressed(.Escape) || i.pressed(.PadStart) {
+        m.waiting = false
+        return
+    }
+    let .Some(code) = i.any_hit(m.on_pad) else { return }
+    if engine.keeps_its_use(code) {
+        m.say("The game needs that one for something else")
+        return
+    }
+    m.waiting = false
+    let other = m.controls.set(m.at, m.on_pad, code)
+    if other.len() > 0 { m.say("$other has swapped with it") }
+    m.settings.controls = m.controls.changes()
+    m.keep()
+}
+
+/// Takes the player's input. Returns what the game has to do.
+pub fn GameMenu.update(mut m: GameMenu, i: engine.Input) -> Wish needs { Host } {
+    if m.note_left > 0 { m.note_left -= 1 }
+    m.hardware = ray_hardware()
+    if m.open && m.waiting {
+        m.wait_for_key(i)
+        return .Nothing
+    }
+    if i.pressed(.F { n: 11 }) {
+        m.settings.fullscreen = !m.settings.fullscreen
+        m.keep()
+    }
+    if m.saves && i.pressed(.F { n: 5 }) { return .Save { slot: 0 } }
+    if m.saves && i.pressed(.F { n: 9 }) {
+        m.open = false
+        return .Load { slot: 0 }
+    }
+    if !m.open {
+        if i.pressed(.Escape) || i.pressed(.PadStart) {
+            m.open = true
+            m.go(.Main)
+        }
+        return .Nothing
+    }
+    let main = m.page is .Main
+    if i.pressed(.PadStart) || (main && (i.pressed(.Escape) || i.pressed(.PadB))) { return m.close() }
+    if i.pressed(.Escape) || i.pressed(.PadB) || i.pressed(.Backspace) {
+        m.leave()
+        return .Nothing
+    }
+
+    // The stick counts once when pushed, then again and again while held.
+    let x = side_of(on(i, .Left, .PadLeft, 'a'), on(i, .Right, .PadRight, 'd'), i.stick_x)
+    let y = side_of(on(i, .Up, .PadUp, 'w'), on(i, .Down, .PadDown, 's'), i.stick_y)
+    m.held = if x == m.pushed_x && y == m.pushed_y { m.held + 1 } else { 0 }
+    let again = m.held == 0 || (m.held > 24 && m.held % 4 == 0)
+    m.pushed_x = x
+    m.pushed_y = y
+    let rows = m.rows()
+    if y != 0.0 { m.asked = .None }
+    if y != 0.0 && again { m.at = (m.at + if y > 0.0 { 1 } else { rows.len() - 1 }) % rows.len() }
+
+    let (left, top, wide, row, _) = m.place(i.view_w, i.view_h)
+    let (mx, my) = (i.mouse_x, i.mouse_y)
+    let over = mx >= left && mx < left + wide && my >= top && my < top + row * rows.len().to_f32()
+    if over && !m.sliding && (i.mouse_dx != 0.0 || i.mouse_dy != 0.0 || i.mouse_hit) { m.at = ((my - top) / row).to_u64() }
+    if m.sliding && !i.mouse_down {
+        m.sliding = false
+        m.keep()
+    }
+    let click = i.mouse_hit && over
+    let go = i.pressed(.Enter) || i.pressed(.Space) || i.pressed(.PadA) || click
+    if rows[m.at].off { return .Nothing }
+    match rows[m.at].does {
+        .Resume => { if go { return m.close() } }
+        .Open { page } => { if go { m.go(page) } }
+        .Back => { if go { m.leave() } }
+        .Usual => { if go {
+            m.controls.reset()
+            m.settings.controls = []
+            m.keep()
+            m.say("The usual controls are back")
+        } }
+        .Bind { n } => {
+            if x != 0.0 && m.held == 0 { m.on_pad = x > 0.0 }
+            if over && (i.mouse_dx != 0.0 || i.mouse_dy != 0.0 || i.mouse_hit) { m.on_pad = mx > left + wide * PAD_FROM }
+            if go {
+                if m.controls.list[n].fixed(m.on_pad) { m.say(if m.on_pad { "The gamepad has no button for this" } else { "The keyboard has no key for this" }) }
+                else { m.waiting = true }
+            }
+        }
+        .Restart => { if go && (!m.saves || m.sure("Pick Restart again. What is not saved is lost.")) {
+            let _ = m.close()
+            return .Restart
+        } }
+        .Quit => { if go && (!m.saves || m.sure("Pick Quit again. What is not saved is lost.")) { return .Quit } }
+        .Slot { slot } => { if go {
+            if m.page is .Save {
+                if m.slots[slot].len() > 0 && !m.sure("Pick it again to replace that saved game.") { return .Nothing }
+                m.asked = .None
+                return .Save { slot }
+            }
+            let _ = m.close()
+            return .Load { slot }
+        } }
+        .Slide { n } => {
+            let from = left + wide * BAR_FROM
+            if click && mx >= from - row * 0.3 { m.sliding = true }
+            if m.sliding { m.slide_to(n, std.f32.round((mx - from) / (wide * BAR_WIDE) * 100.0) * 0.01) } else if x != 0.0 && again {
+                m.slide_to(n, rows[m.at].full + x * 0.05)
+                m.keep()
+            }
+        }
+        .Flip { n } => { if go || (x != 0.0 && m.held == 0) {
+            m.flip(n, x < 0.0)
+            m.keep()
+        } }
+    }
+    .Nothing
+}
+
+/// Held, or tapped so quickly that it is up again.
+priv fn on(i: engine.Input, a: engine.Key, b: engine.Key, letter: u32) -> bool {
+    for k in [a, b, engine.Key.Char { ch: letter }] { if i.down(k) || i.pressed(k) { return true } }
+    false
+}
+
+priv fn side_of(less: bool, more: bool, stick: f32) -> f32 {
+    if less || stick < -0.6 { -1.0 } else if more || stick > 0.6 { 1.0 } else { 0.0 }
+}
+
+/// True the second time a row is picked in a row. The first time it only shows `why`.
+priv fn GameMenu.sure(mut m: GameMenu, why: str) -> bool {
+    if m.asked == .Some(m.at) { return true }
+    m.asked = .Some(m.at)
+    m.say(why)
+    false
+}
+
+priv fn GameMenu.keep(mut m: GameMenu) needs { Host } {
+    let why = m.settings.save()
+    if why.len() > 0 { m.say("Could not keep the settings: $why") }
+}
+
+/// Goes back to the page before, to the row this one was opened from.
+priv fn GameMenu.leave(mut m: GameMenu) {
+    if m.page is .Keys {
+        m.go(.Settings)
+        m.at = m.rows().len() - 2
+        return
+    }
+    let row: u64 = match m.page { .Settings => if m.saves { 3 } else { 1 }, .Save => 1, .Load => 2, _ => 0 }
+    m.go(.Main)
+    m.at = row
+}
+
+priv fn GameMenu.close(mut m: GameMenu) -> Wish {
+    m.open = false
+    m.sliding = false
+    .Nothing
+}
+
+/// Draws the menu if it is open, and any note. Call it last.
+pub fn GameMenu.draw(m: GameMenu, mut s: Scene) {
+    s.no_camera()
+    if m.open {
+        s.rect(0.0, 0.0, s.w, s.h, rgba(0x0a141c, 0.72))
+        let (left, top, wide, row, size) = m.place(s.w, s.h)
+        s.text_middle(match m.page { .Main => "Paused", .Settings => "Settings", .Save => "Save game", .Load => "Load game", .Keys => "Controls" }, top - row * 1.9, size * 2.0, rgb(0xffffff))
+        let rows = m.rows()
+        for n in 0..rows.len() {
+            let r = rows[n]
+            let y = top + row * n.to_f32()
+            let here = n == m.at
+            if here { s.rect(left, y + 1.0, wide, row - 2.0, rgba(0x2f7fb8, 0.9)) }
+            let ink = if r.off { rgb(0x6d7c86) } else { rgb(0xf1f6f9) }
+            let line = y + (row - size * 1.2) * 0.5
+            s.text(r.label, left + row * 0.45, line, size, ink)
+            if r.full >= 0.0 {
+                let (from, long) = (left + wide * BAR_FROM, wide * BAR_WIDE)
+                let full = std.num.clamp<f32>(r.full, 0.0, 1.0)
+                s.rect(from, y + row * 0.44, long, row * 0.12, rgba(0xffffff, 0.3))
+                s.rect(from, y + row * 0.44, long * full, row * 0.12, rgb(0xffffff))
+                s.circle(from + long * full, y + row * 0.5, row * 0.17, rgb(0xffffff))
+            }
+            if r.does is .Bind { .. } {
+                if here { s.rect(left + wide * (if m.on_pad { PAD_FROM } else { KEY_FROM }), y + 3.0, wide * 0.28, row - 6.0, if m.waiting { rgba(0xffb03a, 0.95) } else { rgba(0xffffff, 0.28) }) }
+                s.text(r.value, left + wide * (KEY_FROM + 0.015), line, size, ink)
+                s.text(r.other, left + wide * (PAD_FROM + 0.015), line, size, ink)
+                continue
+            }
+            if r.value.len() > 0 { s.text(r.value, left + wide - row * 0.45 - text_width(r.value, size), line, size, ink) }
+        }
+        if m.page is .Keys {
+            s.text("Keyboard and mouse", left + wide * (KEY_FROM + 0.015), top - row * 0.62, size * 0.75, rgb(0xb9c9d3))
+            s.text("Gamepad", left + wide * (PAD_FROM + 0.015), top - row * 0.62, size * 0.75, rgb(0xb9c9d3))
+        }
+        s.text_middle(if m.waiting { if m.on_pad { "Press the gamepad button you want    Escape leaves it as it was" } else { "Press the key or mouse button you want    Escape leaves it as it was" } } else { "Arrows or stick choose    Enter or A picks    Escape or B goes back" }, s.h - 34.0, 13.0, rgb(0xb9c9d3))
+    }
+    if m.note_left > 0 {
+        let wide = text_width(m.note, 18.0) + 40.0
+        s.rect((s.w - wide) * 0.5, 22.0, wide, 38.0, rgba(0x10202c, 0.85))
+        s.text_middle(m.note, 30.0, 18.0, rgb(0xffffff))
+    }
+}

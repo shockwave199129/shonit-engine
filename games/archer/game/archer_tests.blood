@@ -1,0 +1,209 @@
+/// The archer game without a window, played by a simple computer player.
+namespace archer.game.tests
+
+priv fn start(app: str) -> archer.game.Game needs { render.Host } {
+    let _ = render.Host.app(std.bytes.of_str("Engine tests $app").view_of())
+    let _ = render.Settings.new().save()
+    let a = render.Assets.new()
+    let art = archer.game.load(mut a)
+    let parts = render.Particles.new(mut a)
+    let texts = render.read_texts(archer.game.FILES) catch { render.Failed { .. } => [] }
+    let g = archer.game.Game.new(move art, move parts, move texts, render.GameMenu.new(true))
+    g.begin(1, 0, 100.0)
+    move g
+}
+
+priv fn run(mut g: archer.game.Game, mut i: engine.Input, count: u64) needs { render.Host, physics.Solver } {
+    let a = render.Audio.new()
+    for _ in 0..count {
+        let _ = archer.game.update(mut g, i, mut a)
+        i.end_step()
+    }
+}
+
+test "the first wave comes, finds its way to her and defeats an archer who does nothing" {
+    provide { render.Host, physics.Solver } {
+        let g = start("idle")
+        assert g.problem == ""
+        let i = engine.Input.new()
+        run(mut g, mut i, 60 * 9)
+        assert g.foes.len() == 4
+        let s: u64 = 0
+        while g.stage == .Playing && s < 120 {
+            run(mut g, mut i, 60)
+            s += 1
+        }
+        assert g.stage == .Lost && g.hp == 0.0 && s > 5
+        assert g.world.trouble == ""
+        // Trying again starts the same wave with full strength.
+        run(mut g, mut i, 120)
+        i.key_down(.Enter)
+        run(mut g, mut i, 1)
+        assert g.stage == .Playing && g.wave == 1 && g.hp == 100.0
+    }
+}
+
+/// Looks at the nearest robot, draws, and shoots; quickly when it is close, while stepping back.
+priv fn fight(mut g: archer.game.Game, mut i: engine.Input) needs { render.Host, physics.Solver } {
+    let me = g.feet()
+    let best: Option<math.Vec3> = .None
+    let near: f32 = 1000.0
+    for f in g.foes {
+        if f.hp <= 0.0 { continue }
+        let at = g.world.get(f.id).pos
+        let far = at.sub(me).length() + if g.clear_shot(at.add(math.Vec3.new(0.0, 1.0, 0.0))) { 0.0 } else { 60.0 }
+        // The purple reaper matters more than its slimes, unless one is right beside her.
+        if f.kind == .Boss { far = std.num.max<f32>(far - 5.0, 2.3) }
+        if far < near {
+            near = far
+            best = .Some(at.add(math.Vec3.new(0.0, f.kind.tall() * 0.55, 0.0)))
+        }
+    }
+    i.mouse_down = false
+    i.mouse_right = false
+    if best is .Some(at) {
+        // From the camera, which looks past her right shoulder.
+        for _ in 0..3 {
+            let d = at.sub(g.lens())
+            g.yaw = std.f32.atan2(0.0 - d.x, 0.0 - d.z)
+            g.pitch = 0.0 - std.f32.asin(d.y / d.length())
+        }
+        i.mouse_right = near >= 5.0 && near < 40.0
+        i.mouse_down = if near < 5.0 { true } else { g.drawn > 0.95 }
+        if near < 2.2 { i.key_down(.Char('c')) } else { i.key_up(.Char('c')) }
+        if near < 5.0 { i.key_down(.Char('s')) } else { i.key_up(.Char('s')) }
+    }
+    run(mut g, mut i, 1)
+}
+
+test "a fair archer beats enemies, scores, and reaches the next waves" {
+    provide { render.Host, physics.Solver } {
+        let g = start("fight")
+        let i = engine.Input.new()
+        for _ in 0..60 * 240 {
+            fight(mut g, mut i)
+            // Only the rules are tested here, not how well it dodges.
+            g.hp = 100.0
+            if !(g.stage == .Playing) { break }
+        }
+        let _ = dbg(g.wave)
+        let _ = dbg(g.score)
+        assert g.wave >= 3 && g.score >= 1000 && g.world.trouble == ""
+    }
+}
+
+test "a slime splits in two, and a dash throws everyone back but hardly the purple reaper" {
+    provide { render.Host, physics.Solver } {
+        let g = start("split")
+        let i = engine.Input.new()
+        let a = render.Audio.new()
+        run(mut g, mut i, 5)
+        let me = g.feet()
+        g.arrive(.Slime, me.add(math.Vec3.new(1.4, 0.0, 0.0)))
+        g.arrive(.Boss, me.add(math.Vec3.new(-2.0, 0.0, 0.0)))
+        run(mut g, mut i, 2)
+        i.key_down(.Char('c'))
+        run(mut g, mut i, 1)
+        assert g.foes[0].push.length() > 10.0 && g.foes[1].push.length() < 5.0
+        i.key_up(.Char('c'))
+        g.pierce(0, 500.0, me, math.Vec3.new(1.0, 0.0, 0.0), mut a)
+        assert g.foes.len() == 4 && g.foes[2].kind == .Small && g.foes[3].kind == .Small && g.score == 100
+    }
+}
+
+test "the purple reaper comes in the last wave, and beating it wins" {
+    provide { render.Host, physics.Solver } {
+        let g = start("boss")
+        g.begin(archer.game.WAVES, 0, 100.0)
+        let i = engine.Input.new()
+        let least: f32 = 100.0
+        let seen = false
+        for _ in 0..60 * 240 {
+            fight(mut g, mut i)
+            for f in g.foes { if f.kind == .Boss { seen = true } }
+            least = std.num.min<f32>(least, g.hp)
+            g.hp = 100.0
+            if !(g.stage == .Playing) { break }
+        }
+        assert seen && least < 90.0
+        assert g.stage == .Won && g.score >= 1500 && g.world.trouble == ""
+    }
+}
+
+test "arrows stick in walls, hurt more when fully drawn, and most to the head" {
+    provide { render.Host, physics.Solver } {
+        let g = start("arrows")
+        let i = engine.Input.new()
+        run(mut g, mut i, 5)
+        // Aiming alone does not shoot.
+        i.mouse_right = true
+        run(mut g, mut i, 70)
+        assert g.drawn > 1.0 && g.arrows.len() == 0
+        i.mouse_down = true
+        run(mut g, mut i, 1)
+        assert g.arrows.len() == 1 && g.arrows[0].strong
+        let power = g.arrows[0].harm
+        i.mouse_down = false
+        i.mouse_right = false
+        run(mut g, mut i, 60)
+        assert g.arrows.len() == 1
+        let still = g.arrows[0].at
+        run(mut g, mut i, 30)
+        assert g.arrows[0].at == still
+        // Putting an arrow back does not shoot it.
+        i.mouse_right = true
+        run(mut g, mut i, 40)
+        i.mouse_right = false
+        run(mut g, mut i, 30)
+        assert g.arrows.len() == 1
+        // One click without aiming is one quick, weaker shot.
+        i.mouse_down = true
+        run(mut g, mut i, 2)
+        i.mouse_down = false
+        run(mut g, mut i, 60)
+        assert g.arrows.len() == 2 && !g.arrows[1].strong && g.arrows[1].harm * 3.0 < power
+        // Holding the button goes on shooting.
+        i.mouse_down = true
+        run(mut g, mut i, 100)
+        assert g.arrows.len() >= 4
+    }
+}
+
+test "Shift runs until the stamina is gone, and rest brings it back" {
+    provide { render.Host, physics.Solver } {
+        let g = start("stamina")
+        let i = engine.Input.new()
+        run(mut g, mut i, 5)
+        i.key_down(.Char('d'))
+        let a = g.feet()
+        run(mut g, mut i, 30)
+        let b = g.feet()
+        assert g.stamina == 100.0
+        i.key_down(.Shift)
+        run(mut g, mut i, 30)
+        assert g.feet().sub(b).length() > b.sub(a).length() * 1.4 && g.stamina < 95.0
+        run(mut g, mut i, 290)
+        assert g.winded && g.stamina < 30.0
+        // Standing with Shift held costs nothing.
+        i.key_up(.Char('d'))
+        run(mut g, mut i, 60 * 6)
+        assert g.stamina == 100.0 && !g.winded
+    }
+}
+
+test "a dash is quick, and saves from harm" {
+    provide { render.Host, physics.Solver } {
+        let g = start("dash")
+        let i = engine.Input.new()
+        run(mut g, mut i, 5)
+        let from = g.feet()
+        i.key_down(.Char('d'))
+        i.key_down(.Char('c'))
+        run(mut g, mut i, 14)
+        assert g.feet().sub(from).length() > 2.0
+        i.key_up(.Char('c'))
+        i.key_up(.Char('d'))
+        run(mut g, mut i, 20)
+        assert g.feet().y.abs() < 0.02
+    }
+}

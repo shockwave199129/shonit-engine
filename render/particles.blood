@@ -1,0 +1,119 @@
+/// Sparks, dust, smoke and fire: many small soft dots that move, grow and fade.
+namespace render
+
+@derive(Copy)
+priv struct Bit { at: math.Vec3, vel: math.Vec3, age: f32 = 0.0, life: f32, size: f32, grow: f32, color: u32, opacity: f32, fall: f32, drag: f32, glows: bool }
+
+/// How a burst looks. The ones below are good starting points.
+pub struct Burst {
+    pub count: u64 = 12
+    pub color: u32 = 0xffffff
+    /// Metres a second, away from the middle.
+    pub speed: f32 = 2.0
+    /// A push that every dot gets as well.
+    pub push: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub seconds: f32 = 0.6
+    pub size: f32 = 0.1
+    /// How many times larger a dot is in the end.
+    pub grow: f32 = 1.0
+    pub opacity: f32 = 0.9
+    /// Metres a second gained each second downwards. Below 0 it rises, as smoke does.
+    pub fall: f32 = 0.0
+    /// How quickly air stops it.
+    pub drag: f32 = 1.0
+    /// How far from the middle dots start.
+    pub spread: f32 = 0.05
+    pub glows: bool = false
+}
+
+pub fn Burst.sparks() -> Burst { Burst { count: 18, color: 0xffb347, speed: 5.0, seconds: 0.45, size: 0.045, grow: 0.3, fall: 9.0, drag: 1.5, glows: true } }
+pub fn Burst.dust() -> Burst { Burst { count: 10, color: 0xb9ada0, speed: 1.3, seconds: 0.7, size: 0.16, grow: 2.6, opacity: 0.35, fall: -0.4, drag: 3.0, spread: 0.12 } }
+pub fn Burst.smoke() -> Burst { Burst { count: 8, color: 0x3a3634, speed: 0.8, seconds: 1.6, size: 0.25, grow: 3.5, opacity: 0.45, fall: -1.4, drag: 1.5, spread: 0.2 } }
+pub fn Burst.fire() -> Burst { Burst { count: 22, color: 0xff7a26, speed: 3.2, seconds: 0.5, size: 0.24, grow: 1.6, opacity: 0.8, fall: -2.5, drag: 3.5, spread: 0.2, glows: true } }
+
+/// Everything in the air. It holds the picture and mesh of a dot, so make it while loading.
+pub struct Particles { priv bits: Vec<Bit> = [], priv mesh: MeshId, priv soft: TextureId, priv bright: TextureId, priv rng: engine.Rng }
+
+/// More than this at once and the oldest go first.
+priv const MOST: u64 = 1500
+
+pub fn Particles.new(mut a: Assets) -> Particles {
+    let quad = MeshData { vertices: [], indices: [] }
+    quad.side(math.Vec3.ZERO, math.Vec3.new(0.5, 0.0, 0.0), math.Vec3.new(0.0, 0.5, 0.0), 1.0)
+    let mesh = a.mesh(move quad)
+    let soft = a.image(Image.dot(64))
+    let bright = a.image(Image.dot(64))
+    a.glow(soft, 0.8)
+    a.glow(bright, 5.0)
+    Particles { mesh, soft, bright, rng: engine.Rng.new(7) }
+}
+
+pub fn Particles.clear(mut p: Particles) { p.bits.clear() }
+
+pub fn Particles.count(p: Particles) -> u64 { p.bits.len() }
+
+pub fn Particles.add(mut p: Particles, at: math.Vec3, b: Burst) {
+    for _ in 0..b.count {
+        // Somewhere on a ball, by trying until it is inside one.
+        let way = math.Vec3.ZERO
+        for _ in 0..4 {
+            way = math.Vec3.new(p.rng.range(-1.0, 1.0), p.rng.range(-1.0, 1.0), p.rng.range(-1.0, 1.0))
+            if way.dot(way) <= 1.0 { break }
+        }
+        p.bits.push(Bit {
+            at: at.add(way.scale(b.spread)), vel: way.scale(b.speed).add(b.push), life: b.seconds * p.rng.range(0.6, 1.2), size: b.size * p.rng.range(0.7, 1.3)
+            grow: b.grow, color: b.color, opacity: b.opacity, fall: b.fall, drag: b.drag, glows: b.glows
+        })
+    }
+    if p.bits.len() > MOST { p.bits = p.bits[p.bits.len() - MOST..p.bits.len()].to_vec() }
+}
+
+pub fn Particles.step(mut p: Particles) {
+    let left: Vec<Bit> = Vec.with_capacity<Bit>(p.bits.len())
+    for b in p.bits {
+        if b.age >= b.life { continue }
+        let n = b
+        n.age += engine.STEP
+        n.vel = n.vel.scale(std.num.max<f32>(1.0 - n.drag * engine.STEP, 0.0))
+        n.vel.y -= n.fall * engine.STEP
+        n.at = n.at.add(n.vel.scale(engine.STEP))
+        if n.fall > 0.0 && n.at.y < 0.02 {
+            n.at.y = 0.02
+            n.vel.y = 0.0 - n.vel.y * 0.3
+        }
+        left.push(n)
+    }
+    p.bits = move left
+}
+
+/// Lists them for a frame. Set the camera first, because dots turn towards it.
+pub fn Scene.draw_particles(mut s: Scene, p: Particles) {
+    let back = s.eye.sub(s.target).normalize_or_zero()
+    let side = math.Vec3.new(0.0, 1.0, 0.0).cross(back).normalize_or_zero()
+    let up = back.cross(side)
+    for b in p.bits {
+        let t = b.age / b.life
+        let size = b.size * (1.0 + (b.grow - 1.0) * t)
+        let at = math.Mat4 {
+            x_axis: math.Vec4 { x: side.x * size, y: side.y * size, z: side.z * size, w: 0.0 }
+            y_axis: math.Vec4 { x: up.x * size, y: up.y * size, z: up.z * size, w: 0.0 }
+            z_axis: math.Vec4 { x: back.x * size, y: back.y * size, z: back.z * size, w: 0.0 }
+            w_axis: math.Vec4 { x: b.at.x, y: b.at.y, z: b.at.z, w: 1.0 }
+        }
+        s.draw_clear(p.mesh, if b.glows { p.bright } else { p.soft }, at, b.color, b.opacity * (1.0 - t * t))
+    }
+}
+
+/// A white dot that fades out softly towards its edge.
+pub fn Image.dot(size: u64) -> Image {
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(size * size * 4)
+    let half = size.to_f32() * 0.5
+    for y in 0..size {
+        for x in 0..size {
+            let (dx, dy) = ((x.to_f32() + 0.5) / half - 1.0, (y.to_f32() + 0.5) / half - 1.0)
+            let left = std.num.max<f32>(1.0 - std.f32.sqrt(dx * dx + dy * dy), 0.0)
+            for v in [255u8, 255u8, 255u8, (left * left * (3.0 - 2.0 * left) * 255.0).to_u8()] { pixels.push(v) }
+        }
+    }
+    Image { w: size, h: size, pixels: move pixels }
+}

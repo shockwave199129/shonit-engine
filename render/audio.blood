@@ -1,0 +1,95 @@
+/// Sounds, music and gamepad shaking.
+namespace render
+
+/// A sound that has been loaded.
+@derive(Copy, Eq)
+pub struct SoundId { priv n: u32 }
+
+/// A sound made in code: 48,000 samples a second, from -1 to 1.
+pub struct SoundData { pub samples: Vec<f32> = [] }
+
+/// Makes a sound by asking for its value at each moment, in seconds. The last hundredth of a second
+/// fades out so that it cannot end with a click.
+pub fn SoundData.make(seconds: f32, wave: |f32| -> f32) -> SoundData {
+    let n = (std.num.clamp<f32>(seconds, 0.01, 60.0) * 48000.0).to_u64()
+    let samples: Vec<f32> = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let fade = std.num.min<f32>((n - i).to_f32() / 480.0, 1.0)
+        samples.push(std.num.clamp<f32>(wave(i.to_f32() / 48000.0), -1.0, 1.0) * fade)
+    }
+    SoundData { samples: move samples }
+}
+
+/// A soft tone at `hz`, for use in `SoundData.make`.
+pub fn tone(hz: f32, t: f32) -> f32 {
+    let turn = hz * t
+    std.f32.sin((turn - std.f32.floor(turn)) * 6.2831855)
+}
+
+/// A hiss that sounds duller as `hz` goes down.
+@overflow(wrap)
+pub fn noise(hz: f32, t: f32) -> f32 {
+    let n = (t * hz).to_u64() * 0x9e3779b97f4a7c15u64
+    ((n ^ (n >> 29u64)) * 0xbf58476d1ce4e5b9u64 >> 40u64).to_f32() / 8388608.0 - 1.0
+}
+
+/// 1 at the start, fading by half every `half` seconds.
+pub fn fade(half: f32, t: f32) -> f32 { std.f32.exp2(0.0 - t / half) }
+
+@derive(Copy, Eq)
+priv enum Ask { Play { sound: SoundId, volume: f32, pitch: f32, pan: f32 }, Music { sound: SoundId, volume: f32 }, StopMusic, Rumble { strength: f32, seconds: f32 } }
+
+/// Where a game asks for sounds. It works without speakers, so tests can check what was asked for.
+pub struct Audio {
+    priv asks: Vec<Ask> = []
+    /// Silences everything while true.
+    pub muted: bool = false
+    /// From 0 to 1: everything, sounds alone and music alone.
+    pub volume: f32 = 1.0
+    pub sounds: f32 = 1.0
+    pub music: f32 = 1.0
+    /// Whether gamepads may shake.
+    pub rumbles: bool = true
+}
+
+pub fn Audio.new() -> Audio { Audio {} }
+
+/// Plays a sound once.
+pub fn Audio.play(mut a: Audio, sound: SoundId) { a.play_as(sound, 1.0, 1.0, 0.0) }
+
+/// Plays a sound once. `volume` 1 is as loaded, `pitch` 2 is twice as high and fast, and `pan` goes
+/// from -1 (left) to 1 (right).
+pub fn Audio.play_as(mut a: Audio, sound: SoundId, volume: f32, pitch: f32, pan: f32) { a.asks.push(.Play { sound, volume, pitch, pan }) }
+
+/// Plays a sound over and over, in place of any other music. Asking again for the same music does not
+/// start it over.
+pub fn Audio.music(mut a: Audio, sound: SoundId, volume: f32) { a.asks.push(.Music { sound, volume }) }
+
+pub fn Audio.stop_music(mut a: Audio) { a.asks.push(.StopMusic) }
+
+/// Shakes the gamepad, if there is one that can. `strength` goes from 0 to 1.
+pub fn Audio.rumble(mut a: Audio, strength: f32, seconds: f32) { a.asks.push(.Rumble { strength, seconds }) }
+
+/// How many times `sound` was asked for since the last `clear`.
+pub fn Audio.asked(a: Audio, sound: SoundId) -> u64 {
+    let n: u64 = 0
+    for ask in a.asks { if ask is .Play { sound: s, .. } { if s == sound { n += 1 } } }
+    n
+}
+
+pub fn Audio.clear(mut a: Audio) { a.asks.clear() }
+
+/// Hands what was asked for to the mixer.
+fn Audio.send(mut a: Audio) needs { Host } {
+    for ask in a.asks {
+        match ask {
+            // When too many sounds are playing, a new one is dropped.
+            .Play { sound, volume, pitch, pan } => { let _ = Host.play(sound.n, volume * a.sounds, pitch, pan, 0) }
+            .Music { sound, volume } => { let _ = Host.play(sound.n, volume * a.music, 1.0, 0.0, 1) }
+            .StopMusic => Host.stop_music()
+            .Rumble { strength, seconds } => { if a.rumbles { Host.rumble(strength, seconds) } }
+        }
+    }
+    a.asks.clear()
+    Host.volume(if a.muted { 0.0 } else { a.volume })
+}

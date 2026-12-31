@@ -1,0 +1,186 @@
+namespace engine.tests
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "a key press is seen once and a held key stays down" {
+    let i = engine.Input.new()
+    i.key_down(.Space)
+    assert i.pressed(.Space) && i.down(.Space)
+    i.end_step()
+    i.key_down(.Space)
+    assert !i.pressed(.Space) && i.down(.Space)
+    i.key_up(.Space)
+    assert !i.down(.Space)
+}
+
+test "a capital letter counts as the same key" {
+    let i = engine.Input.new()
+    i.press_code(87)
+    assert i.down(.Char('w')) && i.axis_y() == -1.0
+    i.release_code(119)
+    assert i.axis_y() == 0.0
+}
+
+test "opposite directions cancel" {
+    let i = engine.Input.new()
+    i.key_down(.Left)
+    i.key_down(.Char('d'))
+    assert i.axis_x() == 0.0
+}
+
+test "walls stop a mover on one axis and let it slide on the other" {
+    let m = engine.TileMap.from_rows(["#####", "#...#", "#...#", "#####"], 10.0)
+    let r = m.slide(engine.Rect { x: 12.0, y: 12.0, w: 6.0, h: 6.0 }, -50.0, 6.0)
+    assert r.x >= 10.0 && r.x < 12.5 && near(r.y, 18.0)
+    assert !m.blocked(r)
+}
+
+test "a very fast mover does not pass through a thin wall" {
+    let m = engine.TileMap.from_rows(["#######", "#..#..#", "#######"], 10.0)
+    let r = m.slide(engine.Rect { x: 11.0, y: 11.0, w: 6.0, h: 6.0 }, 500.0, 0.0)
+    assert r.x + r.w <= 30.01
+}
+
+test "outside the map is solid" {
+    let m = engine.TileMap.from_rows(["..", ".."], 10.0)
+    assert m.blocked(engine.Rect { x: -5.0, y: 0.0, w: 4.0, h: 4.0 })
+    assert m.at(2, 0) is .None && m.at(0, -1) is .None
+}
+
+test "a falling box lands on a block, then on the floor" {
+    let block = engine.Box3.standing(0.0, 0.0, 0.0, 2.0, 1.0, 2.0)
+    let on = engine.slide3(engine.Box3.standing(0.0, 3.0, 0.0, 0.5, 1.0, 0.5), 0.0, -9.0, 0.0, [block], 0.0)
+    assert on.grounded && on.body.lo.y >= 1.0 && on.body.lo.y < 1.11
+    let off = engine.slide3(engine.Box3.standing(5.0, 3.0, 0.0, 0.5, 1.0, 0.5), 0.0, -9.0, 0.0, [block], 0.0)
+    assert off.grounded && near(off.body.lo.y, 0.0)
+}
+
+test "dice stay in range and the same seed repeats" (seed: u64) {
+    let a = engine.Rng.new(seed)
+    let b = engine.Rng.new(seed)
+    for _ in 0..500 {
+        let n = a.die(6)
+        assert n >= 1 && n <= 6 && n == b.die(6)
+    }
+}
+
+test "a resting stick is still, a small push is slow and a full push is full" {
+    let i = engine.Input.new()
+    i.pads_changed(1)
+    i.pad_moved(0, 0.12)
+    i.pad_moved(1, -0.1)
+    assert i.pad && i.stick_x == 0.0 && i.stick_y == 0.0
+    i.pad_moved(1, 0.0)
+    i.pad_moved(0, 0.4)
+    assert i.axis_x() > 0.1 && i.axis_x() < 0.5
+    i.pad_moved(0, 1.0)
+    assert near(i.axis_x(), 1.0)
+}
+
+test "walking diagonally is no faster, by key or by stick" {
+    let i = engine.Input.new()
+    i.key_down(.Right)
+    i.key_down(.Down)
+    let (x, y) = i.walk()
+    assert near(x * x + y * y, 1.0)
+    i.release_all()
+    i.pad_moved(0, 1.0)
+    i.pad_moved(1, 1.0)
+    let (a, b) = i.walk()
+    assert near(a * a + b * b, 1.0) && a > 0.0 && b > 0.0
+}
+
+test "pulling out the gamepad lets go of its buttons but not the keyboard's" {
+    let i = engine.Input.new()
+    i.pads_changed(1)
+    i.key_down(.PadRight)
+    i.key_down(.PadA)
+    i.key_down(.Char('w'))
+    i.pad_moved(0, -1.0)
+    assert i.keys_x() == 1.0 && i.pressed(.PadA)
+    i.pads_changed(0)
+    assert !i.pad && i.axis_x() == 0.0 && !i.down(.PadA) && i.axis_y() == -1.0
+}
+
+priv fn four() -> engine.Controls {
+    let c = engine.Controls.new()
+    c.list = [
+        engine.Control.new("Up", .Char('w'), .PadUp), engine.Control.new("Shoot", .MouseLeft, .PadRightTrigger)
+        engine.Control.new("Aim", .MouseRight, .PadLeftTrigger), engine.Control.new("Jump", .Space, .PadA)
+    ]
+    move c
+}
+
+/// The number of the key that `k` stands for, as the menu gets it.
+priv fn number(k: engine.Key) -> i32 {
+    let i = engine.Input.new()
+    i.key_down(k)
+    i.any_hit(false) ?? i.any_hit(true) ?? 0
+}
+
+test "a game still sees its usual keys when the player has changed them" {
+    let c = four()
+    assert c.set(3, false, number(.Char('k'))) == ""
+    let i = engine.Input.new()
+    i.key_down(.Char('k'))
+    let seen = c.translate(i)
+    assert seen.pressed(.Space) && seen.down(.Space) && !seen.pressed(.Char('k'))
+    // The old key does nothing any more, and keys that no control uses still count.
+    let j = engine.Input.new()
+    j.key_down(.Space)
+    j.key_down(.Up)
+    assert !c.translate(j).down(.Space) && c.translate(j).axis_y() == -1.0
+    assert c.name_of("Jump", false) == "K" && c.name_of("Jump", true) == "A"
+}
+
+test "mouse buttons and triggers can be changed like keys" {
+    let c = four()
+    assert c.set(1, false, number(.Char('f'))) == ""
+    let i = engine.Input.new()
+    i.key_down(.Char('f'))
+    assert c.translate(i).mouse_hit && c.translate(i).mouse_down
+    i.end_step()
+    assert !c.translate(i).mouse_hit && c.translate(i).mouse_down
+    // Aiming with a key, and shooting with a button instead of the trigger.
+    let click = engine.Input.new()
+    click.mouse_hit = true
+    click.mouse_down = true
+    let .Some(left) = click.any_hit(false) else { assert false }
+    assert c.set(3, false, left) == "" && c.translate(click).pressed(.Space) && !c.translate(click).mouse_down
+    let pull = engine.Input.new()
+    pull.pads_changed(1)
+    pull.pad_moved(5, 0.8)
+    let .Some(right) = pull.any_hit(true) else { assert false }
+    assert c.set(3, true, right) == "Shoot"
+    assert c.translate(pull).pressed(.PadA) && c.translate(pull).right_trigger == 0.0
+    pull.end_step()
+    assert !c.translate(pull).pressed(.PadA) && c.translate(pull).down(.PadA)
+    // Shoot got the A button in exchange.
+    pull.pad_moved(5, 0.0)
+    pull.key_down(.PadA)
+    assert c.translate(pull).right_trigger == 1.0 && !c.translate(pull).down(.PadA)
+}
+
+test "a key that is taken swaps, and changes survive a file" {
+    let c = four()
+    assert c.set(0, false, number(.Space)) == "Jump"
+    assert c.name_of("Up", false) == "Space" && c.name_of("Jump", false) == "W"
+    let d = four()
+    d.apply(c.changes())
+    assert d.name_of("Up", false) == "Space" && d.name_of("Jump", false) == "W" && d.name_of("Up", true) == "Cross up"
+    // Nonsense in the file, a key that must keep its use, or two on one key change nothing.
+    for bad in [["Up|abc|1"], ["Fly|107|0"], ["Jump|27|2097152"], ["Up|32|2097163"], ["|||"], ["Jump|"], [""]] {
+        let lines: Vec<str> = [bad[0].clone()]
+        d.apply(lines)
+        assert d.changes().len() == 0
+    }
+}
+
+test "a level written back to text is the same level" {
+    let text = "{\"name\": \"A \\\"b\\\"\", \"ground\": false, \"things\": [{\"kind\": \"x\", \"name\": \"door\", \"at\": [0.1, -2.5, 1000], \"size\": [1, 2, 3], \"turn\": -90, \"tilt\": [20, 0, 0], \"spin\": 5, \"bob\": 0.08, \"path\": {\"to\": [1.5, 3, 21], \"seconds\": 4}, \"body\": {\"how\": \"loose\", \"weight\": 22}, \"look\": [{\"mesh\": \"box\", \"at\": [0, 1, 0]}]}, {\"kind\": \"y\", \"at\": [0, 0, 0]}]}"
+    let a = engine.Level.parse(text) catch { engine.BadLevel { .. } => { assert false } }
+    let once = a.to_text()
+    let b = engine.Level.parse(once) catch { engine.BadLevel { .. } => { assert false } }
+    assert std.json.encode(a) == std.json.encode(b)
+    assert b.to_text() == once && once.contains("[0.1, -2.5, 1000]") && once.contains("    {\"kind\": \"y\", \"at\": [0, 0, 0]}\n")
+}

@@ -1,0 +1,182 @@
+/// Which key does what, and letting the player change that.
+///
+/// A game is written with its usual keys, such as `i.pressed(.Space)` to jump. It lists them once as
+/// `Control`s, and each step reads its input through `Controls.translate`. When the player has moved
+/// jumping to another key, that key then arrives as `.Space`, so the rest of the game need not know.
+namespace engine
+
+/// Something the player does with a key or a mouse button, and with a gamepad button.
+pub struct Control {
+    pub name: str
+    priv usual: i32
+    priv usual_pad: i32
+    priv key: i32
+    priv pad: i32
+}
+
+/// Use `.Nothing` for `pad` or `key` when there is no usual one. That side then cannot be changed.
+pub fn Control.new(name: str, key: Key, pad: Key) -> Control {
+    let (k, p) = (code_of(key), code_of(pad))
+    Control { name: name.clone(), usual: k, usual_pad: p, key: k, pad: p }
+}
+
+pub struct Controls { pub list: Vec<Control> = [] }
+
+pub fn Controls.new() -> Controls { Controls {} }
+
+/// The key, or with `pad` the gamepad button, that does something now. For texts on the screen.
+pub fn Controls.name_of(c: Controls, name: str, pad: bool) -> str {
+    for x in c.list { if x.name == name { return code_name(if pad { x.pad } else { x.key }) } }
+    ""
+}
+
+pub fn Control.shown(c: Control, pad: bool) -> str { code_name(if pad { c.pad } else { c.key }) }
+
+/// Whether this side of it can be changed.
+pub fn Control.fixed(c: Control, pad: bool) -> bool { (if pad { c.usual_pad } else { c.usual }) == 0 }
+
+/// The menu, saving and full screen have to work whatever a player picks.
+pub fn keeps_its_use(code: i32) -> bool {
+    for k in [Key.Escape, Key.F { n: 3 }, Key.F { n: 5 }, Key.F { n: 9 }, Key.F { n: 11 }, Key.PadStart] { if code == code_of(k) { return true } }
+    code == 0
+}
+
+/// Gives control `n` another key or, with `pad`, another button. If something else used it, the two swap,
+/// and the name of that other one is returned.
+pub fn Controls.set(mut c: Controls, n: u64, pad: bool, code: i32) -> str {
+    let old = if pad { c.list[n].pad } else { c.list[n].key }
+    let swapped = ""
+    for m in 0..c.list.len() {
+        if m == n || (if pad { c.list[m].pad } else { c.list[m].key }) != code { continue }
+        if pad { c.list[m].pad = old } else { c.list[m].key = old }
+        swapped = c.list[m].name.clone()
+    }
+    if pad { c.list[n].pad = code } else { c.list[n].key = code }
+    move swapped
+}
+
+/// Back to the keys the game came with.
+pub fn Controls.reset(mut c: Controls) {
+    for n in 0..c.list.len() {
+        c.list[n].key = c.list[n].usual
+        c.list[n].pad = c.list[n].usual_pad
+    }
+}
+
+/// What the player changed, as lines to keep in a file.
+pub fn Controls.changes(c: Controls) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in c.list { if x.key != x.usual || x.pad != x.usual_pad { out.push("${x.name}|${x.key}|${x.pad}") } }
+    move out
+}
+
+/// Takes such lines back. Whatever makes no sense is left out.
+pub fn Controls.apply(mut c: Controls, lines: Vec<str>) {
+    c.reset()
+    for line in lines {
+        let parts = split(line, 124u8)
+        if parts.len() != 3 { continue }
+        let (Option.Some(key), Option.Some(pad)) = (whole(parts[1]), whole(parts[2])) else { continue }
+        for n in 0..c.list.len() {
+            if c.list[n].name != parts[0] { continue }
+            if c.list[n].usual != 0 && !keeps_its_use(key) && (key < PAD || key >= MOUSE) { c.list[n].key = key }
+            if c.list[n].usual_pad != 0 && !keeps_its_use(pad) && pad >= PAD && pad < MOUSE { c.list[n].pad = pad }
+        }
+    }
+    // Two on one key can only come from a file that somebody wrote by hand.
+    for n in 0..c.list.len() {
+        for m in 0..n {
+            let (a, b) = (c.list[n].clone(), c.list[m].clone())
+            if (a.key == b.key && a.key != 0) || (a.pad == b.pad && a.pad != 0) {
+                c.reset()
+                return
+            }
+        }
+    }
+}
+
+priv fn split(text: str, mark: u8) -> Vec<str> {
+    let bytes = std.bytes.of_str(text)
+    let (out, from): (Vec<str>, u64) = ([], 0)
+    for n in 0..bytes.len() {
+        if bytes[n] == mark {
+            out.push(text[from..n].clone())
+            from = n + 1
+        }
+    }
+    out.push(text[from..text.len()].clone())
+    move out
+}
+
+priv fn whole(text: str) -> Option<i32> {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() == 0 || bytes.len() > 8 { return .None }
+    let n: i32 = 0
+    for b in bytes {
+        if b < 48 || b > 57 { return .None }
+        n = n * 10 + (b - 48).to_i32()
+    }
+    .Some(n)
+}
+
+/// The same input, but as if the player had used the game's usual keys.
+pub fn Controls.translate(c: Controls, i: Input) -> Input {
+    let o = i.clone()
+    if c.changes().len() == 0 { return move o }
+    // What any control uses or used to use counts only through that control.
+    let mine: Vec<i32> = []
+    for x in c.list { for code in [x.usual, x.usual_pad, x.key, x.pad] { if code != 0 { mine.push(code) } } }
+    o.held.retain { x => !has(mine, x) }
+    o.hit.retain { x => !has(mine, x) }
+    if has(mine, MOUSE_LEFT) {
+        o.mouse_down = false
+        o.mouse_hit = false
+    }
+    if has(mine, MOUSE_RIGHT) { o.mouse_right = false }
+    if has(mine, TRIGGER) { o.left_trigger = 0.0 }
+    if has(mine, TRIGGER + 1) { o.right_trigger = 0.0 }
+    for x in c.list {
+        for (now, usual) in [(x.key, x.usual), (x.pad, x.usual_pad)] {
+            if usual == 0 { continue }
+            let (down, hit) = (i.code_down(now), i.code_hit(now))
+            if usual == MOUSE_LEFT {
+                o.mouse_down = o.mouse_down || down
+                o.mouse_hit = o.mouse_hit || hit
+            } else if usual == MOUSE_RIGHT {
+                o.mouse_right = o.mouse_right || down
+            } else if usual == TRIGGER || usual == TRIGGER + 1 {
+                // A trigger that moved to the other trigger still knows how far it is pulled.
+                let pull = if now == TRIGGER { i.left_trigger } else if now == TRIGGER + 1 { i.right_trigger } else if down { 1.0 } else { 0.0 }
+                if usual == TRIGGER { o.left_trigger = pull } else { o.right_trigger = pull }
+            } else {
+                if down && !has(o.held, usual) { o.held.push(usual) }
+                if hit && !has(o.hit, usual) { o.hit.push(usual) }
+            }
+        }
+    }
+    move o
+}
+
+/// What a key is called on the screen.
+priv fn code_name(code: i32) -> str {
+    let known: Vec<(i32, str)> = [
+        (0, "-"), (63232, "Up"), (63233, "Down"), (63234, "Left"), (63235, "Right"), (32, "Space"), (13, "Enter"), (27, "Escape"), (9, "Tab")
+        (127, "Backspace"), (63272, "Shift"), (63273, "Ctrl"), (63274, "Alt"), (63275, "Insert"), (63276, "Delete"), (63277, "Home"), (63278, "End")
+        (63279, "Page up"), (63280, "Page down"), (63281, "Caps lock")
+        (63310, "Pad +"), (63311, "Pad -"), (63312, "Pad *"), (63313, "Pad /"), (63314, "Pad .")
+        (MOUSE_LEFT, "Left click"), (MOUSE + 2, "Middle click"), (MOUSE_RIGHT, "Right click"), (MOUSE + 4, "Mouse 4"), (MOUSE + 5, "Mouse 5")
+        (PAD, "A"), (PAD + 1, "B"), (PAD + 2, "X"), (PAD + 3, "Y"), (PAD + 4, "Back"), (PAD + 6, "Start"), (PAD + 7, "Left stick"), (PAD + 8, "Right stick")
+        (PAD + 9, "LB"), (PAD + 10, "RB"), (PAD + 11, "Cross up"), (PAD + 12, "Cross down"), (PAD + 13, "Cross left"), (PAD + 14, "Cross right")
+        (TRIGGER, "LT"), (TRIGGER + 1, "RT")
+    ]
+    for (n, name) in known { if n == code { return name.clone() } }
+    if code >= 63236 && code <= 63247 { return "F${code - 63235}" }
+    if code >= 63300 && code <= 63309 { return "Pad ${code - 63300}" }
+    if code >= PAD && code < MOUSE { return "Button ${code - PAD}" }
+    if code >= MOUSE { return "Mouse ${code - MOUSE}" }
+    if code > 32 && code < 127 {
+        let one: Vec<u8> = [(if code >= 97 && code <= 122 { code - 32 } else { code }).to_u8()]
+        return std.text.from_utf8_lossy(one.view_of())
+    }
+    "Key $code"
+}

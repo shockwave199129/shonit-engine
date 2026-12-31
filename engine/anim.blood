@@ -1,0 +1,55 @@
+/// Which animation a character is in, and the change from the one before.
+namespace engine
+
+/// Give it to `Scene.character`. Names of animations come from the model file.
+pub struct Motion {
+    pub clip: str
+    pub time: f32 = 0.0
+    /// Seconds an animation played once still has to go, or 0.
+    pub left: f32 = 0.0
+    /// True for one that stops at its last moment instead of starting over.
+    pub hold: bool = false
+    pub before: str
+    pub before_time: f32 = 0.0
+    pub before_hold: bool = false
+    /// How far the change to `clip` has come, from 0 to 1.
+    pub mix: f32 = 1.0
+}
+
+/// Seconds one animation takes to flow into the next.
+const CHANGE: f32 = 0.18
+
+pub fn Motion.new(clip: str) -> Motion { Motion { clip: clip.clone(), before: clip.clone() } }
+
+/// Goes over to an animation that repeats. Does nothing when it is already playing, or while one started
+/// by `play_once` is not over.
+pub fn Motion.play(mut m: Motion, clip: str) { if m.left <= 0.0 && (m.clip != clip || m.hold) { m.change(clip, false) } }
+
+/// Plays an animation of this many seconds a single time.
+pub fn Motion.play_once(mut m: Motion, clip: str, seconds: f32) {
+    m.change(clip, true)
+    m.left = seconds
+}
+
+/// Lets `play` take over at once.
+pub fn Motion.stop(mut m: Motion) { m.left = 0.0 }
+
+pub fn Motion.busy(m: Motion) -> bool { m.left > 0.0 }
+
+priv fn Motion.change(mut m: Motion, clip: str, hold: bool) {
+    m.before = m.clip.clone()
+    m.before_time = m.time
+    m.before_hold = m.hold
+    m.clip = clip.clone()
+    m.time = 0.0
+    m.hold = hold
+    m.mix = 0.0
+}
+
+/// Moves on by one step. `speed` is 1 for the pace in the file.
+pub fn Motion.step(mut m: Motion, speed: f32) {
+    m.time += STEP * speed
+    m.before_time += STEP * speed
+    m.mix = std.num.min<f32>(m.mix + STEP / CHANGE, 1.0)
+    m.left = std.num.max<f32>(m.left - STEP * speed, 0.0)
+}

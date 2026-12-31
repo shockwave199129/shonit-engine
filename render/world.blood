@@ -1,0 +1,40 @@
+/// Drawing the engine's entities.
+namespace render
+
+/// The meshes and textures a level file can name.
+pub struct Library { priv meshes: Vec<(str, u32)> = [], priv textures: Vec<(str, u32)> = [] }
+
+pub fn Library.new() -> Library { Library {} }
+
+pub fn Library.mesh(mut l: Library, name: str, id: MeshId) { l.meshes.push((name.clone(), id.n)) }
+
+pub fn Library.texture(mut l: Library, name: str, id: TextureId) { l.textures.push((name.clone(), id.n)) }
+
+priv fn number_of(all: Vec<(str, u32)>, name: str) -> u32 {
+    for (n, id) in all { if n == name { return id } }
+    0
+}
+
+/// Builds a level from the text of its file and of the game's file of kinds.
+pub fn Library.build(l: Library, level: str, kinds: str) -> engine.World fails { engine.BadLevel } {
+    let k = engine.Level.parse(kinds) catch { engine.BadLevel { why } => fail engine.BadLevel { why: "In the file of kinds:\n$why" } }
+    l.build_level(engine.Level.parse(level)?, k)?
+}
+
+/// The same from levels that were read already.
+pub fn Library.build_level(l: Library, level: engine.Level, kinds: engine.Level) -> engine.World fails { engine.BadLevel } {
+    engine.World.load(level, kinds, { m => number_of(l.meshes, m) }, { t => number_of(l.textures, t) })?
+}
+
+/// Lists every entity to be drawn.
+pub fn Scene.draw_world(mut s: Scene, w: engine.World) {
+    for id in w.all() {
+        let e = w.get(id)
+        let float = if e.bob == 0.0 { 0.0f32 } else { std.f32.sin(w.time * 2.5 + e.pos.x) * e.bob }
+        let at = math.Mat4.from_scale_rotation_translation(e.size, e.facing(), e.pos.add(math.Vec3.new(0.0, float, 0.0)))
+        for p in e.parts {
+            let inside = math.Mat4.from_scale_rotation_translation(p.size, math.Quat.IDENTITY, p.at)
+            s.draw(MeshId { n: p.mesh }, TextureId { n: p.texture }, at.mul(inside), p.tint)
+        }
+    }
+}

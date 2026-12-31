@@ -1,0 +1,166 @@
+/// 2D drawing, over the 3D scene: shapes, pictures and text. Later calls draw on top of earlier ones.
+namespace render
+
+/// A colour with opacity, each part from 0 to 1.
+@derive(Copy, Eq)
+pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 = 1.0 }
+
+/// A colour from a `0xRRGGBB` number.
+pub fn rgb(hex: u32) -> Color { rgba(hex, 1.0) }
+
+/// The same with opacity from 0 to 1.
+pub fn rgba(hex: u32, a: f32) -> Color {
+    Color {
+        r: (hex >> 16u32 & 255u32).to_f32() / 255.0
+        g: (hex >> 8u32 & 255u32).to_f32() / 255.0
+        b: (hex & 255u32).to_f32() / 255.0
+        a
+    }
+}
+
+const PLAIN: f32 = 0.0
+const TEXT: f32 = 1.0
+const PICTURE: f32 = 2.0
+
+/// Triangles in window pixels, grouped by the texture they use (0 for text and plain shapes).
+pub struct Flat {
+    pub corners: Vec<f32> = []
+    pub layers: Vec<u32> = []
+    priv cam_x: f32 = 0.0
+    priv cam_y: f32 = 0.0
+    priv zoom: f32 = 1.0
+}
+
+fn Flat.push(mut f: Flat, texture: u32, kind: f32, at: [(f32, f32, f32, f32)], c: Color) {
+    let first = (f.corners.len() / 9).to_u32()
+    let n = f.layers.len()
+    if n == 0 || f.layers[n - 3] != texture { for v in [texture, first, 0u32] { f.layers.push(v) } }
+    let last = f.layers.len() - 1
+    f.layers[last] += at.len().to_u32()
+    for (x, y, u, v) in at { for p in [x, y, u, v, c.r, c.g, c.b, c.a, kind] { f.corners.push(p) } }
+}
+
+/// Adds a box with a piece of a texture on it, unless it is outside the window.
+fn Flat.quad(mut f: Flat, s: (f32, f32), texture: u32, kind: f32, x: f32, y: f32, w: f32, h: f32, u0: f32, v0: f32, u1: f32, v1: f32, c: Color) {
+    if !(x < s.0 && y < s.1 && x + w > 0.0 && y + h > 0.0) { return }
+    let (a, b, d, e) = ((x, y, u0, v0), (x + w, y, u1, v0), (x + w, y + h, u1, v1), (x, y + h, u0, v1))
+    f.push(texture, kind, [a, b, d, a, d, e], c)
+}
+
+/// Points the 2D camera so that world point `(x, y)` is at the middle of the window.
+pub fn Scene.camera(mut s: Scene, x: f32, y: f32, zoom: f32) {
+    s.flat.zoom = zoom
+    s.flat.cam_x = x - s.w * 0.5 / zoom
+    s.flat.cam_y = y - s.h * 0.5 / zoom
+}
+
+/// Goes back to window coordinates, for scores and menus.
+pub fn Scene.no_camera(mut s: Scene) {
+    s.flat.zoom = 1.0
+    s.flat.cam_x = 0.0
+    s.flat.cam_y = 0.0
+}
+
+/// Turns a window point (such as the mouse) into a world point.
+pub fn Scene.to_world(s: Scene, x: f32, y: f32) -> (f32, f32) { (x / s.flat.zoom + s.flat.cam_x, y / s.flat.zoom + s.flat.cam_y) }
+
+/// Turns a world point into a window point.
+pub fn Scene.to_window(s: Scene, x: f32, y: f32) -> (f32, f32) { ((x - s.flat.cam_x) * s.flat.zoom, (y - s.flat.cam_y) * s.flat.zoom) }
+
+pub fn Scene.tri(mut s: Scene, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, color: Color) {
+    let (a, b, c) = (s.to_window(ax, ay), s.to_window(bx, by), s.to_window(cx, cy))
+    s.flat.push(0, PLAIN, [(a.0, a.1, 0.0f32, 0.0f32), (b.0, b.1, 0.0, 0.0), (c.0, c.1, 0.0, 0.0)], color)
+}
+
+pub fn Scene.rect(mut s: Scene, x: f32, y: f32, w: f32, h: f32, color: Color) {
+    let (px, py) = s.to_window(x, y)
+    let z = s.flat.zoom
+    let size = (s.w, s.h)
+    s.flat.quad(size, 0, PLAIN, px, py, w * z, h * z, 0.0, 0.0, 0.0, 0.0, color)
+}
+
+/// A rectangle turned about its own centre by `angle` radians.
+pub fn Scene.rect_turned(mut s: Scene, cx: f32, cy: f32, w: f32, h: f32, angle: f32, color: Color) {
+    let (sn, cs) = std.f32.sin_cos(angle)
+    let (ax, ay) = (w * 0.5 * cs, w * 0.5 * sn)
+    let (bx, by) = (0.0 - h * 0.5 * sn, h * 0.5 * cs)
+    s.tri(cx - ax - bx, cy - ay - by, cx + ax - bx, cy + ay - by, cx + ax + bx, cy + ay + by, color)
+    s.tri(cx - ax - bx, cy - ay - by, cx + ax + bx, cy + ay + by, cx - ax + bx, cy - ay + by, color)
+}
+
+pub fn Scene.circle(mut s: Scene, x: f32, y: f32, r: f32, color: Color) {
+    let n: u64 = 32
+    let (px, py) = (x + r, y)
+    for i in 1..=n {
+        let (sn, cs) = std.f32.sin_cos(i.to_f32() * 6.2831855 / n.to_f32())
+        let (qx, qy) = (x + r * cs, y + r * sn)
+        s.tri(x, y, px, py, qx, qy, color)
+        px = qx
+        py = qy
+    }
+}
+
+pub fn Scene.line(mut s: Scene, ax: f32, ay: f32, bx: f32, by: f32, width: f32, color: Color) {
+    let len = engine.distance(ax, ay, bx, by)
+    if len <= 0.0001 { return }
+    s.rect_turned((ax + bx) * 0.5, (ay + by) * 0.5, len, width, std.f32.atan2(by - ay, bx - ax), color)
+}
+
+/// Draws a loaded picture with its top-left corner at `(x, y)`.
+pub fn Scene.picture(mut s: Scene, t: TextureId, x: f32, y: f32, w: f32, h: f32, flip: bool, tint: Color) {
+    let (px, py) = s.to_window(x, y)
+    let z = s.flat.zoom
+    let size = (s.w, s.h)
+    let (left, right): (f32, f32) = if flip { (1.0, 0.0) } else { (0.0, 1.0) }
+    s.flat.quad(size, t.n, PICTURE, px, py, w * z, h * z, left, 0.0, right, 1.0, tint)
+}
+
+/// The row of `FONT` for a letter, or the one for `?`.
+priv fn letter(code: u32) -> u64 {
+    let c = code.to_i32()
+    let lo: u64 = 0
+    let hi = FONT_COUNT
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if FONT[mid * 8] < c { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < FONT_COUNT && FONT[lo * 8] == c { lo * 8 } else { (63 - 32) * 8 }
+}
+
+/// How wide a line of text is, in pixels.
+pub fn text_width(text: view str, size: f32) -> f32 {
+    let w: i32 = 0
+    for c in text.chars() { w += FONT[letter(c) + 7] }
+    w.to_f32() / 64.0 * size / FONT_EM
+}
+
+/// Text in window coordinates, with its top left at `(x, y)`. `\n` starts a new line. The camera does
+/// not move it.
+pub fn Scene.text(mut s: Scene, text: str, x: f32, y: f32, size: f32, color: Color) {
+    let k = size / FONT_EM
+    let window = (s.w, s.h)
+    let pen = x
+    let top = y
+    for c in text.chars() {
+        if c == 10 {
+            pen = x
+            top += size * 1.3
+            continue
+        }
+        let g = letter(c)
+        let (ax, ay, w, h) = (FONT[g + 1].to_f32(), FONT[g + 2].to_f32(), FONT[g + 3].to_f32(), FONT[g + 4].to_f32())
+        if w > 0.0 {
+            s.flat.quad(
+                window, 0, TEXT, pen + FONT[g + 5].to_f32() * k, top + FONT[g + 6].to_f32() * k, w * k, h * k,
+                ax / FONT_W, ay / FONT_H, (ax + w) / FONT_W, (ay + h) / FONT_H, color,
+            )
+        }
+        pen += FONT[g + 7].to_f32() / 64.0 * k
+    }
+}
+
+/// One line of text centred across the window.
+pub fn Scene.text_middle(mut s: Scene, text: str, y: f32, size: f32, color: Color) {
+    let x = (s.w - text_width(text, size)) * 0.5
+    s.text(text, x, y, size, color)
+}

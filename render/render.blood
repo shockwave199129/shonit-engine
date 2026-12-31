@@ -1,0 +1,730 @@
+/// A window drawn by the GPU. A game loads meshes and textures once, then lists what to draw each
+/// frame. The GPU moves every corner, and its depth buffer decides what is in front, so shapes may
+/// cut through each other.
+namespace render
+
+pub extern service Host {
+    fn open(title: [u8], w: i32, h: i32, hidden: i32) -> i32 = "render_open"
+    fn close() = "render_close"
+    fn error(mut out: [u8]) -> i32 = "render_error"
+    fn device(mut out: [u8]) -> i32 = "render_device"
+    fn title(text: [u8]) -> i32 = "render_title"
+    fn tell(text: [u8]) -> i32 = "render_tell"
+    fn say(text: [u8]) -> i32 = "render_say"
+    fn mesh(vertices: [f32], indices: [u32]) -> u32 = "render_mesh"
+    fn texture(pixels: [u8], w: i32, h: i32, pixelated: i32) -> u32 = "render_texture"
+    fn texture_file(path: [u8], pixelated: i32) -> u32 = "render_texture_file"
+    fn model_file(path: [u8], height: f32) -> u32 = "render_model_file"
+    fn clip(model: u32, name: [u8]) -> i32 = "render_clip"
+    fn finish(texture: u32, metal: f32, rough: f32) -> i32 = "render_finish"
+    fn joint(model: u32, name: [u8]) -> i32 = "render_joint"
+    fn sound(samples: [f32]) -> u32 = "render_sound"
+    fn sound_file(path: [u8]) -> u32 = "render_sound_file"
+    fn audio_open() -> i32 = "render_audio_open"
+    fn play(sound: u32, volume: f32, pitch: f32, pan: f32, kind: i32) -> i32 = "render_play"
+    fn rumble(strength: f32, seconds: f32) = "render_rumble"
+    fn stop_music() = "render_stop_music"
+    fn volume(volume: f32) = "render_volume"
+    fn mix(mut out: [f32]) -> i32 = "render_mix"
+    fn file_time(path: [u8]) -> i64 = "render_file_time"
+    fn read_file(path: [u8], mut out: [u8]) -> i64 = "render_read_file"
+    fn frame(settings: [f32], copies: [f32], batches: [u32], models: [f32], shapes: [f32], layers: [u32]) -> i32 = "render_frame"
+    fn fullscreen(on: i32) -> i32 = "render_fullscreen"
+    fn hold_mouse(on: i32) -> i32 = "render_hold_mouse"
+    fn glow(texture: u32, strength: f32) -> i32 = "render_glow"
+    fn app(title: [u8]) -> i32 = "render_app"
+    fn store(name: [u8], data: [u8]) -> i32 = "render_store"
+    fn fetch(name: [u8], spare: i32, mut out: [u8]) -> i64 = "render_fetch"
+    fn now(mut out: [u8]) -> i32 = "render_now"
+    fn vsync(on: i32) -> i32 = "render_vsync"
+    fn waited() -> i64 = "render_waited"
+    fn ray_hardware() -> i32 = "render_ray_hardware"
+    fn pick(model: u32, mesh: u32, ray: [f32]) -> f32 = "render_pick"
+    fn box_of(model: u32, mesh: u32, mut out: [f32]) -> i32 = "render_box_of"
+    fn write_file(path: [u8], data: [u8]) -> i32 = "render_write_file"
+    fn finished() -> i32 = "render_finished"
+    fn note(text: [u8]) -> i32 = "render_note"
+    fn log_begin(title: [u8], mut out: [u8]) -> i32 = "render_log_begin"
+    fn log_end() = "render_log_end"
+    fn part(name: [u8]) = "render_part"
+    fn parts(mut out: [u8]) -> i32 = "render_parts"
+    fn drawn(mut out: [u32]) = "render_drawn"
+    fn size() -> u32 = "render_size"
+    fn read(mut out: [u8]) -> i32 = "render_read"
+    fn event(mut out: [i32]) -> i32 = "render_event"
+}
+
+/// Why the renderer could not start or go on.
+pub struct Failed { pub why: str }
+
+/// A mesh or texture that has been loaded.
+@derive(Copy, Eq)
+pub struct MeshId { priv n: u32 }
+
+@derive(Copy, Eq)
+pub struct TextureId { priv n: u32 }
+
+/// A model file that has been loaded.
+@derive(Copy, Eq)
+pub struct ModelId { priv n: u32 }
+
+priv enum Picture { Made { image: Image }, File { path: str, pixelated: bool } }
+
+priv enum Noise { Made { sound: SoundData }, File { path: str } }
+
+/// What a game wants loaded before it starts. File paths are looked up beside the program first, then
+/// in the current folder. A missing or damaged file stops the game with a message that names it.
+pub struct Assets { priv meshes: Vec<MeshData> = [], priv pictures: Vec<Picture> = [], priv finishes: Vec<(u32, f32, f32)> = [], priv glows: Vec<(u32, f32)> = [], priv models: Vec<(str, f32)> = [], priv sounds: Vec<Noise> = [], priv texts: Vec<str> = [] }
+
+pub fn Assets.new() -> Assets { Assets {} }
+
+/// For tests, which read the files themselves.
+pub fn Assets.with_texts(texts: [str]) -> Assets { Assets { texts: texts.to_vec() } }
+
+/// The text of file `n` in the list the game started with.
+pub fn Assets.text(a: Assets, n: u64) -> str { a.texts[n].clone() }
+
+pub fn Assets.texts(a: Assets) -> Vec<str> { a.texts.clone() }
+
+pub fn Assets.mesh(mut a: Assets, move m: MeshData) -> MeshId {
+    a.meshes.push(move m)
+    MeshId { n: a.meshes.len().to_u32() }
+}
+
+/// A picture made in code.
+pub fn Assets.image(mut a: Assets, move image: Image) -> TextureId { a.picture(.Made { image: move image }) }
+
+/// A PNG, JPG, BMP or TGA file, for 3D textures and smooth 2D pictures.
+pub fn Assets.image_file(mut a: Assets, path: str) -> TextureId { a.picture(.File { path: path.clone(), pixelated: false }) }
+
+/// The same for pixel art, which keeps its square pixels when enlarged.
+pub fn Assets.pixel_file(mut a: Assets, path: str) -> TextureId { a.picture(.File { path: path.clone(), pixelated: true }) }
+
+priv fn Assets.picture(mut a: Assets, move p: Picture) -> TextureId {
+    a.pictures.push(move p)
+    TextureId { n: a.pictures.len().to_u32() }
+}
+
+/// A .glb or .gltf file with its materials, pictures and animations. It is scaled to `height`, stood on
+/// the ground and centred. With a height of 0 it keeps the size and place it has in the file.
+pub fn Assets.model_file(mut a: Assets, path: str, height: f32) -> ModelId {
+    a.models.push((path.clone(), height))
+    ModelId { n: a.models.len().to_u32() }
+}
+
+/// Makes everything drawn with a texture look like a real material. `metal` and `rough` go from 0 to 1:
+/// a mirror is 1 and 0, polished gold 1 and 0.2, plastic 0 and 0.4, chalk 0 and 1.
+pub fn Assets.finish(mut a: Assets, t: TextureId, metal: f32, rough: f32) { a.finishes.push((t.n, metal, rough)) }
+
+/// Makes everything drawn with a texture shine by itself, such as sparks and lamps. 1 is as bright as the
+/// picture; more looks white hot when the scene is `real`.
+pub fn Assets.glow(mut a: Assets, t: TextureId, strength: f32) { a.glows.push((t.n, strength)) }
+
+/// A sound made in code.
+pub fn Assets.sound(mut a: Assets, move sound: SoundData) -> SoundId {
+    a.sounds.push(.Made { sound: move sound })
+    SoundId { n: a.sounds.len().to_u32() }
+}
+
+/// A WAV or OGG file.
+pub fn Assets.sound_file(mut a: Assets, path: str) -> SoundId {
+    a.sounds.push(.File { path: path.clone() })
+    SoundId { n: a.sounds.len().to_u32() }
+}
+
+@derive(Copy)
+priv struct Item { mesh: MeshId, texture: TextureId, at: math.Mat4, tint: Color }
+
+/// A model with everything that can be said about how to draw it.
+pub struct Figure {
+    pub model: ModelId
+    pub at: math.Mat4
+    pub motion: Option<engine.Motion> = Option.None
+    /// A second motion for part of the body, such as arms that aim while the legs run. It counts for the
+    /// joint called `arms_from` and everything that hangs on it.
+    pub arms: Option<engine.Motion> = Option.None
+    pub arms_from: str = "spine"
+    /// How far that part bends forwards, in radians, such as to aim down.
+    pub lean: f32 = 0.0
+    pub tint: u32 = 0xffffff
+}
+
+@derive(Copy)
+priv struct Lamp { at: math.Vec3, reach: f32, color: Color }
+
+/// One frame: the 3D camera, the light and the things to draw. flat.blood has the 2D calls.
+pub struct Scene {
+    /// The window size in pixels. The renderer fills this in.
+    pub w: f32 = 960.0
+    pub h: f32 = 640.0
+    pub eye: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 6.0 }
+    pub target: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// How much the camera sees from top to bottom, in degrees.
+    pub view_deg: f32 = 60.0
+    /// The direction towards the sun.
+    pub sun: math.Vec3 = math.Vec3 { x: 0.5, y: 1.0, z: 0.7 }
+    /// Brightness of sides facing away from the sun, from 0 to 1.
+    pub ambient: f32 = 0.35
+    pub sky: u32 = 0x9cc9e8
+    /// Distance where fog hides everything, or 0 for no fog.
+    pub fog: f32 = 0.0
+    /// How far shadows reach from the camera, or 0 for none.
+    pub shadows: f32 = 0.0
+    /// Traces rays for shadows, and for what shiny things mirror, instead of using `shadows`. Looks
+    /// better and asks much more of the graphics card.
+    pub rays: bool = false
+    /// With `rays`, lets the graphics card's own ray tracing hardware do the work (DXR 1.1 on Windows), as
+    /// NVIDIA RTX, AMD RX 6000 and Intel Arc cards and later have. The picture is the same. Cards without it
+    /// go on as before; `ray_hardware` tells.
+    pub hardware: bool = false
+    /// With `hardware` and `real`, how many rays each surface sends out for light that bounces between dull
+    /// surfaces, or 0 for none. Also takes the grain out of soft shadows.
+    pub bounce_count: u64 = 0
+    /// Whether the card has such hardware and it works. The renderer fills this in.
+    pub has_hardware: bool = false
+    /// Rays towards the sun for each pixel. More make the soft edges of shadows less grainy.
+    pub ray_count: u64 = 4
+    /// Rays for each pixel of a mirror, up to 8. More make the edges of what it shows smoother.
+    pub mirror_count: u64 = 4
+    /// How large the sun looks. Larger makes shadows softer further from what casts them.
+    pub sun_size: f32 = 0.012
+    /// Light that behaves as in a photograph: bright things glow into white, and the sky has a sun in
+    /// it. Suits model files. Without it, colours come out exactly as given.
+    pub real: bool = false
+    /// With `real`, how strong the sun is and how much light the camera lets in.
+    pub sun_power: f32 = 3.0
+    pub exposure: f32 = 0.8
+    /// Text for the window's title bar.
+    pub title: str = ""
+    /// Frames shown in the last second. The renderer fills this in.
+    pub fps: u64 = 0
+    /// Milliseconds the processor worked on the last frame, without waiting for the graphics card. The
+    /// renderer fills this in.
+    pub work_ms: f32 = 0.0
+    /// The graphics system and card in use. The renderer fills this in.
+    pub device: str = ""
+    /// Wait for the screen's refresh. Turn it off only to measure speed.
+    pub vsync: bool = true
+    pub fullscreen: bool = false
+    /// Hides the pointer and lets the mouse turn the view without end, through `mouse_dx` and `mouse_dy`.
+    pub hold_mouse: bool = false
+    /// Closing the window only sets `Input.closing`, so that the game can ask first and then return `.Quit`.
+    pub ask_close: bool = false
+    /// The size 3D is drawn at before it is stretched to the window, from 0.25 to 1. Less is faster.
+    pub scale: f32 = 1.0
+    /// Lowers `scale` further by itself, down to 0.5, whenever there would be fewer than 60 frames a second.
+    pub smooth: bool = false
+    /// The size 3D was drawn at last. The renderer fills this in.
+    pub drawn_at: f32 = 1.0
+    priv lamps: Vec<Lamp> = []
+    priv items: Vec<Item> = []
+    priv shown: Vec<Figure> = []
+    flat: Flat = Flat {}
+}
+
+pub fn Scene.new() -> Scene { Scene {} }
+
+/// Draws a mesh with a texture, placed by `at` and coloured by a `0xRRGGBB`
+/// tint. It fits a mesh with its own colours too, such as one from `MeshData.paint_top`.
+pub fn Scene.draw(mut s: Scene, mesh: MeshId, texture: TextureId, at: math.Mat4, tint: u32) {
+    s.items.push(Item { mesh, texture, at, tint: rgb(tint) })
+}
+
+/// The same but see-through, from 0 (invisible) to 1 (solid).
+pub fn Scene.draw_clear(mut s: Scene, mesh: MeshId, texture: TextureId, at: math.Mat4, tint: u32, opacity: f32) {
+    s.items.push(Item { mesh, texture, at, tint: rgba(tint, std.num.min<f32>(opacity, 0.999)) })
+}
+
+/// A light that shines all round, such as a lantern, in a `real` scene. It reaches `reach` metres and casts
+/// no shadows. The 16 that matter most are used. A `strength` of 1 lights what is a metre away about as
+/// brightly as daylight in the shade.
+pub fn Scene.lamp(mut s: Scene, at: math.Vec3, color: u32, strength: f32, reach: f32) {
+    let c = rgb(color)
+    s.lamps.push(Lamp { at, reach, color: Color { r: c.r * strength, g: c.g * strength, b: c.b * strength, a: 1.0 } })
+}
+
+/// Four numbers with how many lamps there are, then eight for each of 16.
+priv fn Scene.put_lamps(s: Scene, mut out: Vec<f32>) {
+    let order: Vec<(u64, u64)> = []
+    for n in 0..s.lamps.len() {
+        let l = s.lamps[n]
+        // Nearest first, and those behind the camera only when their light can still be seen.
+        let d = l.at.sub(s.eye)
+        let behind = d.dot(s.target.sub(s.eye)) < 0.0 && d.length() > l.reach
+        if !behind { order.push((d.dot(d).to_bits().to_u64(), n)) }
+    }
+    order.sort_unstable()
+    let count = std.num.min<u64>(order.len(), 16)
+    for v in [count.to_f32(), if s.hardware { 1.0f32 } else { 0.0 }, std.num.min<u64>(s.bounce_count, 32).to_f32(), 0.0] { out.push(v) }
+    for n: u64 in 0..16 {
+        if n < count {
+            let l = s.lamps[order[n].1]
+            for v in [l.at.x, l.at.y, l.at.z, l.reach, l.color.r, l.color.g, l.color.b, 0.0f32] { out.push(v) }
+        } else { for _ in 0..8 { out.push(0.0) } }
+    }
+}
+
+/// Where a point in the 3D world is in the window, or `.None` when it is behind the camera.
+pub fn Scene.project(s: Scene, p: math.Vec3) -> Option<(f32, f32)> {
+    let ahead = s.target.sub(s.eye).normalize_or_zero()
+    let side = ahead.cross(math.Vec3.new(0.0, 1.0, 0.0)).normalize_or_zero()
+    let d = p.sub(s.eye)
+    let far = d.dot(ahead)
+    if far < 0.1 { return .None }
+    let k = s.h * 0.5 / (std.f32.tan(s.view_deg * 0.017453292 * 0.5) * far)
+    .Some((s.w * 0.5 + d.dot(side) * k, s.h * 0.5 - d.dot(side.cross(ahead)) * k))
+}
+
+/// Draws a model, placed by `at`, as it rests.
+pub fn Scene.model(mut s: Scene, model: ModelId, at: math.Mat4) { s.shown.push(Figure { model, at }) }
+
+/// Draws a model in the middle of its animation.
+pub fn Scene.character(mut s: Scene, model: ModelId, at: math.Mat4, motion: engine.Motion) {
+    s.shown.push(Figure { model, at, motion: .Some(motion.clone()) })
+}
+
+/// Draws a model with separate arms, bent or tinted.
+pub fn Scene.figure(mut s: Scene, move f: Figure) { s.shown.push(move f) }
+
+priv fn put(mut out: Vec<f32>, m: math.Mat4) {
+    for a in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] {
+        for v in [a.x, a.y, a.z, a.w] { out.push(v) }
+    }
+}
+
+priv fn fail_now() -> Failed needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(512, 0u8)
+    let n = Host.error(mut buf.view_of_mut()).to_u64()
+    Failed { why: std.text.from_utf8_lossy(buf.view_of()[0..n]) }
+}
+
+/// Opens the window and loads `a`. A hidden window is never shown, which suits tests.
+pub fn open(title: str, w: i32, h: i32, hidden: bool, a: Assets) needs { Host } fails { Failed } {
+    if Host.open(std.bytes.of_str(title).view_of(), w, h, if hidden { 1 } else { 0 }) == 0 { fail fail_now() }
+    let ok = true
+    for m in a.meshes { if ok && Host.mesh(m.vertices.view_of(), m.indices.view_of()) == 0 { ok = false } }
+    for p in a.pictures {
+        if !ok { break }
+        let n = match p {
+            .Made { image: i } => Host.texture(i.pixels.view_of(), i.w.to_i32(), i.h.to_i32(), if i.pixelated { 1 } else { 0 })
+            .File { path, pixelated } => Host.texture_file(std.bytes.of_str(path).view_of(), if pixelated { 1 } else { 0 })
+        }
+        ok = n != 0
+    }
+    for (t, metal, rough) in a.finishes { if ok && Host.finish(t, metal, rough) == 0 { ok = false } }
+    for (t, strength) in a.glows { if ok && Host.glow(t, strength) == 0 { ok = false } }
+    for (path, height) in a.models { if ok && Host.model_file(std.bytes.of_str(path).view_of(), height) == 0 { ok = false } }
+    for s in a.sounds {
+        if !ok { break }
+        let n = match s {
+            .Made { sound } => Host.sound(sound.samples.view_of())
+            .File { path } => Host.sound_file(std.bytes.of_str(path).view_of())
+        }
+        ok = n != 0
+    }
+    if !ok {
+        let why = fail_now()
+        Host.close()
+        fail move why
+    }
+}
+
+/// The graphics system and card in use, such as "direct3d12 on NVIDIA GeForce RTX 5060".
+pub fn device() -> str needs { Host } {
+    let buf: Vec<u8> = Vec.filled<u8>(256, 0u8)
+    let n = Host.device(mut buf.view_of_mut()).to_u64()
+    std.text.from_utf8_lossy(buf.view_of()[0..n])
+}
+
+/// The window size in pixels.
+pub fn size() -> (u64, u64) needs { Host } {
+    let s = Host.size()
+    ((s >> 16u32).to_u64(), (s & 0xffffu32).to_u64())
+}
+
+/// Copies that share a mesh and a texture sit side by side, so the GPU draws each group in one go.
+/// See-through things come last, from far to near, because each blends with what is behind it.
+pub struct Batched { pub copies: Vec<f32>, pub batches: Vec<u32> }
+
+pub fn Scene.batched(s: Scene) -> Batched {
+    let order: Vec<u64> = Vec.with_capacity<u64>(s.items.len())
+    for n in 0..s.items.len() {
+        let i = s.items[n]
+        order.push(if i.tint.a < 1.0 {
+            let o = i.at.w_axis
+            let away = math.Vec3.new(o.x, o.y, o.z).sub(s.eye)
+            // Bits of a positive number sort in the same order as the number.
+            let far = away.dot(away).to_bits().to_u64() >> 1u64
+            1u64 << 63u64 | (0x7fffffffu64 - far) << 32u64 | n
+        } else {
+            // The C side allows 1024 of each, so both fit above the 32-bit position.
+            i.mesh.n.to_u64() << 48u64 | i.texture.n.to_u64() << 32u64 | n
+        })
+    }
+    order.sort_unstable()
+    let copies: Vec<f32> = Vec.with_capacity<f32>(s.items.len() * 20)
+    let batches: Vec<u32> = []
+    for n in 0..order.len() {
+        let i = s.items[order[n] & 0xffffffffu64]
+        put(mut copies, i.at)
+        for v in [i.tint.r, i.tint.g, i.tint.b, i.tint.a] { copies.push(v) }
+        let clear = if i.tint.a < 1.0 { 1u32 } else { 0u32 }
+        let b = batches.len()
+        if b == 0 || batches[b - 5] != i.mesh.n || batches[b - 4] != i.texture.n || batches[b - 1] != clear {
+            for v in [i.mesh.n, i.texture.n, n.to_u32(), 0u32, clear] { batches.push(v) }
+        }
+        let count = batches.len() - 2
+        batches[count] += 1
+    }
+    Batched { copies: move copies, batches: move batches }
+}
+
+/// Looks up an animation by name. A wrong name stops the game with a message that lists the right ones.
+priv fn clip_of(model: u32, name: str) -> f32 needs { Host } fails { Failed } {
+    let n = Host.clip(model, std.bytes.of_str(name).view_of())
+    if n < 0 { fail fail_now() }
+    n.to_f32()
+}
+
+/// The seven numbers of a motion.
+priv fn put_motion(mut out: Vec<f32>, model: u32, m: Option<engine.Motion>) needs { Host } fails { Failed } {
+    if m is .Some(a) {
+        let (now, before) = (clip_of(model, a.clip)?, clip_of(model, a.before)?)
+        for v in [now, a.time, if a.hold { 1.0f32 } else { 0.0 }, before, a.before_time, if a.before_hold { 1.0 } else { 0.0 }, a.mix] { out.push(v) }
+    } else {
+        for v in [-1.0f32, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0] { out.push(v) }
+    }
+}
+
+/// 40 numbers for each model, as render_host.c wants them.
+priv fn Scene.models(s: Scene) -> Vec<f32> needs { Host } fails { Failed } {
+    let out: Vec<f32> = Vec.with_capacity<f32>(s.shown.len() * 40)
+    for m in s.shown {
+        out.push(m.model.n.to_f32())
+        put_motion(mut out, m.model.n, m.motion)?
+        put(mut out, m.at)
+        let from: f32 = -1.0
+        if m.arms is .Some(_) || m.lean != 0.0 {
+            let n = Host.joint(m.model.n, std.bytes.of_str(m.arms_from).view_of())
+            if n < 0 { fail fail_now() }
+            from = n.to_f32()
+        }
+        out.push(from)
+        put_motion(mut out, m.model.n, if m.arms is .Some(_) { m.arms.clone() } else { m.motion.clone() })?
+        let c = rgb(m.tint)
+        for v in [m.lean, c.r, c.g, c.b, 0.0f32, 0.0, 0.0, 0.0] { out.push(v) }
+    }
+    move out
+}
+
+/// Draws one frame.
+pub fn show(s: Scene) needs { Host } fails { Failed } {
+    let (w, h) = size()
+    let sun = s.sun.normalize_or_zero()
+    let sky = rgb(s.sky)
+    let settings: Vec<f32> = Vec.with_capacity<f32>(48)
+    let up = math.Vec3.new(0.0, 1.0, 0.0)
+    let half = s.view_deg * 0.017453292 * 0.5
+    let wide = w.to_f32() / h.to_f32()
+    put(mut settings, math.Mat4.perspective_rh_zo(half * 2.0, wide, 0.1, 500.0).mul(math.Mat4.look_at_rh(s.eye, s.target, up)))
+    for v in [s.eye.x, s.eye.y, s.eye.z, 0.0f32, sun.x, sun.y, sun.z, s.ambient, sky.r, sky.g, sky.b, s.fog] { settings.push(v) }
+    for v in [if s.real { 1.0f32 } else { 0.0 }, s.sun_power, s.exposure, s.shadows] { settings.push(v) }
+    let ahead = s.target.sub(s.eye).normalize_or_zero()
+    let side = ahead.cross(up).normalize_or_zero()
+    let edge = std.f32.tan(half)
+    for v in [ahead, side.scale(edge * wide), side.cross(ahead).scale(edge)] { for n in [v.x, v.y, v.z, 0.0f32] { settings.push(n) } }
+    let rays = if s.rays { std.num.clamp<u64>(s.ray_count, 1, 64).to_f32() } else { 0.0f32 }
+    for v in [rays, s.sun_size, s.mirror_count.to_f32(), s.scale] { settings.push(v) }
+    s.put_lamps(mut settings)
+    let b = s.batched()
+    let models = s.models()?
+    if Host.frame(settings.view_of(), b.copies.view_of(), b.batches.view_of(), models.view_of(), s.flat.corners.view_of(), s.flat.layers.view_of()) == 0 {
+        fail fail_now()
+    }
+}
+
+/// Where a ray from `from` first meets a model, as it stands in its file, or `.None`. It counts in lengths of `way`.
+pub fn pick_model(m: ModelId, from: math.Vec3, way: math.Vec3) -> Option<f32> needs { Host } { picked(m.n, 0, from, way) }
+
+/// The same for a mesh, by the number an entity's part has.
+pub fn pick_mesh(mesh: u32, from: math.Vec3, way: math.Vec3) -> Option<f32> needs { Host } { picked(0, mesh, from, way) }
+
+priv fn picked(model: u32, mesh: u32, from: math.Vec3, way: math.Vec3) -> Option<f32> needs { Host } {
+    let ray: Vec<f32> = [from.x, from.y, from.z, way.x, way.y, way.z]
+    let far = Host.pick(model, mesh, ray.view_of())
+    if far < 0.0 { .None } else { .Some(far) }
+}
+
+/// The lowest and the highest corner of a model.
+pub fn model_box(m: ModelId) -> Option<(math.Vec3, math.Vec3)> needs { Host } { box_around(m.n, 0) }
+
+pub fn mesh_box(mesh: u32) -> Option<(math.Vec3, math.Vec3)> needs { Host } { box_around(0, mesh) }
+
+priv fn box_around(model: u32, mesh: u32) -> Option<(math.Vec3, math.Vec3)> needs { Host } {
+    let b: Vec<f32> = Vec.filled<f32>(6, 0.0f32)
+    if Host.box_of(model, mesh, mut b.view_of_mut()) == 0 { return .None }
+    .Some((math.Vec3.new(b[0], b[1], b[2]), math.Vec3.new(b[3], b[4], b[5])))
+}
+
+/// Replaces one of the files the game started with, such as a level. How it was before this run is kept
+/// beside it, with ".bak" at the end of its name.
+pub fn write_text(path: str, text: str) needs { Host } fails { Failed } {
+    if Host.write_file(std.bytes.of_str(path).view_of(), std.bytes.of_str(text).view_of()) == 0 { fail fail_now() }
+}
+
+/// Whether the graphics card has ray tracing hardware that `Scene.hardware` can use.
+pub fn ray_hardware() -> bool needs { Host } { Host.ray_hardware() == 1 }
+
+/// The pixels of the last frame, 4 bytes each from the top left. Slow; for tests and screenshots.
+pub fn read() -> Image needs { Host } fails { Failed } {
+    let (w, h) = size()
+    let pixels: Vec<u8> = Vec.filled<u8>(w * h * 4, 0u8)
+    if Host.read(mut pixels.view_of_mut()) == 0 { fail fail_now() }
+    Image { w, h, pixels: move pixels }
+}
+
+/// Reads a text file from beside the program or from the current folder.
+pub fn read_text(path: str) -> str needs { Host } fails { Failed } {
+    let name = std.bytes.of_str(path)
+    let bytes: Vec<u8> = []
+    // Once for the size, then again with room. A file that grew in between goes round once more.
+    for _ in 0..4 {
+        let n = Host.read_file(name.view_of(), mut bytes.view_of_mut())
+        if n < 0 { fail fail_now() }
+        if n.to_u64() > 16_000_000 { fail Failed { why: "\"$path\" is too large for a text file" } }
+        if n.to_u64() <= bytes.len() { return std.text.from_utf8_lossy(bytes.view_of()[0..n.to_u64()]) }
+        bytes = Vec.filled<u8>(n.to_u64(), 0u8)
+    }
+    fail Failed { why: "\"$path\" kept changing while it was read" }
+}
+
+pub fn read_texts(paths: [str]) -> Vec<str> needs { Host } fails { Failed } {
+    let all: Vec<str> = []
+    for p in paths { all.push(read_text(p)?) }
+    move all
+}
+
+/// Reads waiting events into `i`. Returns false once the player closes the window.
+fn take_events(mut i: engine.Input) -> bool needs { Host } {
+    let ev: [i32; 4] = [0; 4]
+    while Host.event(mut ev) != 0 {
+        match ev[0] {
+            1 => return false
+            2 => { if ev[1] != 0 { i.press_code(ev[1]) } }
+            3 => i.release_code(ev[1])
+            4 => i.move_mouse(ev[1].to_f32(), ev[2].to_f32())
+            5 => {
+                i.mouse_down = true
+                i.mouse_hit = true
+            }
+            6 => i.mouse_down = false
+            7 => i.wheel += ev[1].to_f32() / 16.0
+            8 => i.release_all()
+            9 => i.pad_moved(ev[1], ev[2].to_f32() / 32767.0)
+            10 => i.pads_changed(ev[1])
+            11 => i.turn_mouse(ev[1].to_f32() / 16.0, ev[2].to_f32() / 16.0)
+            12 => i.mouse_right = ev[1] != 0
+            _ => {}
+        }
+    }
+    true
+}
+
+priv const STEP_NS: u64 = 16_666_667
+
+/// Finds how small 3D has to be drawn to keep up 60 frames a second.
+pub struct Pace {
+    /// From 0.5 to 1.
+    pub size: f32 = 1.0
+    priv slow: u64 = 0
+    priv calm: u64 = 0
+    /// How many quiet seconds to wait before trying a larger size. Longer each time that fails.
+    priv wait: u64 = 4
+    priv tried: bool = false
+}
+
+pub fn Pace.new() -> Pace { Pace {} }
+
+/// Takes the frames of the last second. Without `vsync` there have to be some to spare before it grows.
+pub fn Pace.second(mut p: Pace, fps: f32, vsync: bool) {
+    if fps < 56.0 {
+        p.calm = 0
+        p.slow += 1
+        // A single small dip may be anything, such as another program.
+        if fps >= 45.0 && p.slow < 2 { return }
+        if p.tried { p.wait = std.num.min<u64>(p.wait * 3, 120) }
+        p.tried = false
+        // The time goes with the number of pixels. A little more than needed, and not too much at once.
+        let by = std.num.clamp<f32>(std.f32.sqrt(fps / 64.0), 0.6, 0.94)
+        p.size = std.num.max<f32>(std.f32.floor(p.size * by * 20.0 + 0.5) * 0.05, 0.5)
+        return
+    }
+    p.slow = 0
+    p.calm += 1
+    if p.calm >= 10 { p.tried = false }
+    if p.size < 1.0 && p.calm >= p.wait && (vsync || fps > 72.0) {
+        p.size = std.num.min<f32>(p.size + 0.05, 1.0)
+        p.calm = 0
+        p.tried = true
+    }
+}
+
+/// Opens a window and runs a game until the player closes it or `update` returns `.Quit`.
+///
+/// `files` are text files, such as levels. They are read first, for `Assets.text`, and whenever one is
+/// saved while the game runs its new text turns up in `Input.new_text`.
+/// `load` makes the game and its meshes, pictures and sounds. `update` changes the game by one
+/// 60th of a second and asks for sounds. `draw` lists what to show and cannot change the game.
+///
+/// What happens is written to "log.txt" in the game's own folder.
+pub fn run<S: std.Storable>(
+    title: str,
+    w: i32,
+    h: i32,
+    files: [str],
+    load: |mut Assets| -> S,
+    update: |mut S, engine.Input, mut Audio| -> engine.Next,
+    draw: |S, mut Scene| -> (),
+) needs { Host } fails { Failed } {
+    let _ = Host.app(std.bytes.of_str(title).view_of())
+    let buf: Vec<u8> = Vec.filled<u8>(1024, 0u8)
+    let n = Host.log_begin(std.bytes.of_str(title).view_of(), mut buf.view_of_mut()).to_u64()
+    if n > 0 {
+        let path = std.text.from_utf8_lossy(buf.view_of()[0..n])
+        let _ = Host.say(std.bytes.of_str("$title did not close as usual last time.\n\nIf it stopped by itself, please send this file to whoever made the game:\n$path").view_of())
+    }
+    let why = { go<S>(title, w, h, files, load, update, draw)?; "" } catch { Failed { why } => move why }
+    if why.len() > 0 { note("It could not go on: $why") }
+    Host.log_end()
+    if why.len() > 0 { fail Failed { why } }
+}
+
+/// Writes a line into the game's log, for finding out later what happened.
+pub fn note(text: str) needs { Host } { let _ = Host.note(std.bytes.of_str(text).view_of()) }
+
+/// Whether this is a game that was exported for players.
+pub fn finished() -> bool needs { Host } { Host.finished() == 1 }
+
+priv fn go<S: std.Storable>(
+    title: str,
+    w: i32,
+    h: i32,
+    files: [str],
+    load: |mut Assets| -> S,
+    update: |mut S, engine.Input, mut Audio| -> engine.Next,
+    draw: |S, mut Scene| -> (),
+) needs { Host } fails { Failed } {
+    let times: Vec<i64> = []
+    for p in files { times.push(Host.file_time(std.bytes.of_str(p).view_of())) }
+    let assets = Assets { texts: read_texts(files)? }
+    let game = load(mut assets)
+    open(title, w, h, false, assets)?
+    defer Host.close()
+    // Without speakers the game simply runs silently.
+    let _ = Host.audio_open()
+    let audio = Audio {}
+    let input = engine.Input.new()
+    let whole = false
+    let last = std.perf.now_ns()
+    let owed = STEP_NS
+    let looked_at = last
+    let (shown, counted_from, fps): (u64, u64, u64) = (0, last, 0)
+    let named = title.clone()
+    let pace = Pace {}
+    let (paced, vsync, drawn_at): (bool, bool, f32) = (false, true, 1.0)
+    let seconds: u64 = 0
+    let work_ms: f32 = 0.0
+    let card = device()
+    note("Graphics: $card")
+    let watch = Profile.new()
+    let maker = !finished()
+    let asks = false
+    loop {
+        if !take_events(mut input) {
+            if !asks { return }
+            input.closing = true
+        }
+        let now = std.perf.now_ns()
+        owed += now - last
+        last = now
+        // After a stall, such as dragging the window, catch up by at most 5 updates.
+        let steps = std.num.min<u64>(owed / STEP_NS, 5)
+        owed = owed % STEP_NS
+        if now - looked_at >= 250_000_000 {
+            looked_at = now
+            for n in 0..files.len() {
+                let t = Host.file_time(std.bytes.of_str(files[n]).view_of())
+                // An editor may be halfway through saving, so a file that cannot be read is tried again.
+                if t == 0 || t == times[n] { continue }
+                let text = { Option.Some(read_text(files[n])?) } catch { Failed { .. } => .None }
+                if move text is .Some(new) {
+                    times[n] = t
+                    input.file_changed(n, new)
+                }
+            }
+        }
+        let (vw, vh) = size()
+        input.view_w = vw.to_f32()
+        input.view_h = vh.to_f32()
+        let started = std.perf.now_ns()
+        for _ in 0..steps {
+            if maker && input.pressed(.F { n: 3 }) { if input.down(.Shift) { watch.keep() } else { watch.open = !watch.open } }
+            if update(mut game, input, mut audio) is .Quit { return }
+            input.end_step()
+        }
+        part("")
+        audio.send()
+        let updated = std.perf.now_ns()
+        let (pw, ph) = size()
+        let scene = Scene { w: pw.to_f32(), h: ph.to_f32(), fps, device: card.clone(), drawn_at, work_ms, has_hardware: ray_hardware() }
+        draw(game, mut scene)
+        let listed = std.perf.now_ns()
+        watch.draw(mut scene)
+        paced = scene.smooth
+        asks = scene.ask_close
+        vsync = scene.vsync
+        if paced { scene.scale = std.num.max<f32>(scene.scale * pace.size, std.num.min<f32>(scene.scale, 0.5)) }
+        drawn_at = scene.scale
+        if scene.title.len() > 0 && scene.title != named {
+            let _ = Host.title(std.bytes.of_str(scene.title).view_of())
+            named = scene.title.clone()
+        }
+        // A screen that cannot switch simply keeps waiting for its refresh.
+        let _ = Host.vsync(if scene.vsync { 1 } else { 0 })
+        if scene.fullscreen != whole {
+            whole = scene.fullscreen
+            let _ = Host.fullscreen(if whole { 1 } else { 0 })
+        }
+        let _ = Host.hold_mouse(if scene.hold_mouse { 1 } else { 0 })
+        show(scene)?
+        shown += 1
+        if maker { watch.add(updated - started, listed - updated, std.perf.now_ns() - listed, Host.waited().to_u64()) }
+        let spent = std.num.max<f32>(((std.perf.now_ns() - now).to_f32() - Host.waited().to_f32()) * 1.0e-6, 0.0)
+        work_ms += (spent - work_ms) * 0.05
+        if now - counted_from >= 1_000_000_000 {
+            fps = shown
+            seconds += 1
+            // The first seconds are still busy with loading.
+            if !paced { pace = Pace {} } else if seconds > 2 { pace.second(shown.to_f32() * 1.0e9 / (now - counted_from).to_f32(), vsync) }
+            shown = 0
+            counted_from = now
+        }
+    }
+}
+
+/// The usual body of `main`: runs a game, and says why if it could not. Returns the exit code.
+pub fn play<S: std.Storable>(
+    title: str,
+    w: i32,
+    h: i32,
+    files: [str],
+    load: |mut Assets| -> S,
+    update: |mut S, engine.Input, mut Audio| -> engine.Next,
+    draw: |S, mut Scene| -> (),
+) -> u8 needs { Host } {
+    let why = { run<S>(title, w, h, files, load, update, draw)?; "" } catch { Failed { why } => move why }
+    if why.len() == 0 { return 0 }
+    // A game that is started with a double click has no console to write to.
+    let _ = Host.tell(std.bytes.of_str("$title could not run: $why").view_of())
+    2
+}

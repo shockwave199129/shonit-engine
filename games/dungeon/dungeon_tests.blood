@@ -1,0 +1,146 @@
+namespace dungeon.tests
+
+/// Starts the first real level.
+priv fn start(seed: u64) -> dungeon.Game needs { render.Host } fails { render.Failed } {
+    let a = render.Assets.new()
+    let texts = render.read_texts(dungeon.LEVELS)?
+    dungeon.Game.new(seed, dungeon.load(mut a), move texts, 0)
+}
+
+/// Starts a made-up level.
+priv fn tiny(text: str) -> dungeon.Game {
+    let a = render.Assets.new()
+    dungeon.Game.new(1, dungeon.load(mut a), [text.clone(), "@g>"], 0)
+}
+
+priv fn mistake(text: str) -> str { { let _ = dungeon.read_map(text)?; "" } catch { engine.BadLevel { why } => move why } }
+
+test "every level in the game loads and can be won" {
+    for text in provide { render.Host } { render.read_texts(dungeon.LEVELS)? } { assert mistake(text) == "" }
+}
+
+test "a level file may come from Windows and end with blank lines" {
+    let g = tiny("####\r\n#@g#\r\n#.>#\r\n####\r\n\r\n")
+    assert g.problem == "" && g.map.rows == 4 && g.map.cols == 4 && g.gold_total == 1
+}
+
+test "mistakes in a level are explained" {
+    assert mistake("#.>#").contains("no hero")
+    assert mistake("@.>\n.@.").contains("Line 2")
+    assert mistake("@..").contains("stairs")
+    assert mistake("@.>\n..x").contains("Line 2, column 3")
+    assert mistake("@>#g").contains("cannot reach the gold")
+    assert mistake("").contains("no hero")
+}
+
+test "the stairs lead to the next level, and the last ones win" {
+    let g = tiny("@>")
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    i.key_down(.Right)
+    for _ in 0..30 { if g.number == 0 { let _ = dungeon.update(mut g, i, mut a) } }
+    assert g.number == 1 && g.state is .Playing && g.gold_total == 1
+    for _ in 0..60 { let _ = dungeon.update(mut g, i, mut a) }
+    assert g.state is .Won
+}
+
+test "saving a level restarts it, a mistake pauses it, and fixing that carries on" {
+    let g = tiny("@.>")
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    i.file_changed(0, "@.>.g")
+    let _ = dungeon.update(mut g, i, mut a)
+    i.end_step()
+    assert g.map.cols == 5 && g.gold_total == 1
+    i.file_changed(0, "@.")
+    let _ = dungeon.update(mut g, i, mut a)
+    i.end_step()
+    assert g.problem.contains("stairs")
+    i.file_changed(0, "@>")
+    let _ = dungeon.update(mut g, i, mut a)
+    i.end_step()
+    assert g.problem == "" && g.map.cols == 2
+    // A change to a level that is not being played waits for its turn.
+    i.file_changed(1, "@...>")
+    let _ = dungeon.update(mut g, i, mut a)
+    assert g.number == 0 && g.map.cols == 2 && g.levels[1] == "@...>"
+}
+
+test "walking right moves the hero until a wall stops it" {
+    let g = provide { render.Host } { start(1)? }
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    let start = g.x
+    i.key_down(.Right)
+    for _ in 0..240 { let _ = dungeon.update(mut g, i, mut a) }
+    assert g.x > start && !g.map.blocked(g.body())
+    let there = g.x
+    let _ = dungeon.update(mut g, i, mut a)
+    assert g.x == there
+}
+
+test "stairs stay shut without all the gold" {
+    let g = provide { render.Host } { start(1)? }
+    g.slimes.clear()
+    g.x = 27.0 * 40.0 + 7.0
+    g.y = 12.0 * 40.0 + 7.0
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    let _ = dungeon.update(mut g, i, mut a)
+    assert g.state is .Playing
+    g.gold = g.gold_total
+    let _ = dungeon.update(mut g, i, mut a)
+    assert g.number == 1
+}
+
+test "standing next to a slime loses in the end, and R restarts" {
+    let g = provide { render.Host } { start(3)? }
+    g.slimes.push(dungeon.Slime { x: g.x + 4.0, y: g.y })
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    for _ in 0..3000 { let _ = dungeon.update(mut g, i, mut a) }
+    assert g.state is .Lost && g.hp == 0
+    assert a.asked(g.art.lost) == 1 && a.asked(g.art.hurt) > 1
+    i.key_down(.Char('r'))
+    let _ = dungeon.update(mut g, i, mut a)
+    assert g.state is .Playing && g.hp == 20
+}
+
+test "attacking kills a slime" {
+    let g = provide { render.Host } { start(5)? }
+    g.slimes.clear()
+    g.slimes.push(dungeon.Slime { x: g.x + 30.0, y: g.y, hp: 1 })
+    let i = engine.Input.new()
+    let a = render.Audio.new()
+    for _ in 0..400 {
+        i.key_up(.Space)
+        i.key_down(.Space)
+        g.hp = 20
+        let _ = dungeon.update(mut g, i, mut a)
+        i.end_step()
+    }
+    assert g.slimes.len() == 0
+    assert a.asked(g.art.burst) == 1 && a.asked(g.art.hit) == 1 && a.asked(g.art.swing) >= 1
+}
+
+test "a saved level comes back with its gold taken and its slimes in place" {
+    provide { render.Host } {
+        let _ = render.Host.app(std.bytes.of_str("Engine tests dungeon").view_of())
+        let s = dungeon.Session { game: tiny("########\n#@g..s.#\n#...g.>#\n########"), menu: render.GameMenu.new(true) }
+        let i = engine.Input.new()
+        let a = render.Audio.new()
+        i.key_down(.Right)
+        for _ in 0..12 { let _ = dungeon.step(mut s, i, mut a) }
+        i.key_up(.Right)
+        let (gold, x, hp, slimes) = (s.game.gold, s.game.x, s.game.hp, s.game.slimes.len())
+        assert gold == 1 && slimes == 1
+        i.key_down(.F { n: 5 })
+        let _ = dungeon.step(mut s, i, mut a)
+        i.key_up(.F { n: 5 })
+        i.end_step()
+        for _ in 0..300 { let _ = dungeon.step(mut s, i, mut a) }
+        i.key_down(.F { n: 9 })
+        let _ = dungeon.step(mut s, i, mut a)
+        assert s.game.gold == gold && (s.game.x - x).abs() < 0.01 && s.game.hp == hp && s.game.slimes.len() == slimes && s.game.gold_total == 2
+    }
+}

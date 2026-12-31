@@ -1,0 +1,10 @@
+/// The program for players. The game itself is in the folder "game".
+namespace crystal
+
+pub fn main() -> u8 {
+    provide { render.Host } {
+        render.play<crystal.game.Session>("Crystal Island", 960, 640, crystal.game.FILES, { mut a =>
+            crystal.game.create(mut a, 1)
+        }, { mut s, i, mut a => crystal.game.step(mut s, i, mut a) }, crystal.game.show)
+    }
+}

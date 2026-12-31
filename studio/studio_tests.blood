@@ -1,0 +1,40 @@
+/// The games inside the editor program.
+namespace studio.tests
+
+priv fn hit(k: engine.Key) -> engine.Input {
+    let i = engine.Input.new()
+    i.view_w = 1200.0
+    i.view_h = 700.0
+    i.mouse_x = 600.0
+    i.mouse_y = 60.0
+    i.key_down(k)
+    move i
+}
+
+test "the courtyard is edited in peace, played with its changes, and leaving the game comes back" {
+    provide { render.Host, physics.Solver } {
+        let _ = render.Host.app(std.bytes.of_str("Engine tests studio").view_of())
+        let texts = render.read_texts(archer.game.FILES) catch { render.Failed { .. } => [] }
+        let a = render.Assets.with_texts(texts)
+        let s = studio.make_court(mut a)
+        render.open("test", 120, 70, true, a) catch { render.Failed { .. } => { assert false } }
+        defer render.Host.close()
+        let sound = render.Audio.new()
+        let pines = s.game.world.of_kind("pine").len()
+        // It opens by itself. Nobody comes, however long it takes.
+        let still = hit(.Nothing)
+        for _ in 0..60 * 12 { let _ = s.step(still, mut sound) }
+        assert s.ed.open && s.game.foes.len() == 0
+        let all = s.ed.world.all()
+        for n in 0..all.len() { if s.ed.world.get(all[n]).kind == "pine" && s.ed.picked.len() == 0 { s.ed.picked.push(n) } }
+        let copy = hit(.Ctrl)
+        copy.key_down(.Char('d'))
+        let _ = s.step(copy, mut sound)
+        assert s.game.world.of_kind("pine").len() == pines + 1
+        let _ = s.step(hit(.F { n: 2 }), mut sound)
+        for _ in 0..60 * 9 { let _ = s.step(still, mut sound) }
+        assert !s.ed.open && s.game.world.of_kind("pine").len() == pines + 1 && s.game.foes.len() > 0
+        let _ = s.step(hit(.F { n: 2 }), mut sound)
+        assert s.ed.open && s.ed.unsaved && s.game.foes.len() == 0 && s.game.world.of_kind("pine").len() == pines + 1
+    }
+}

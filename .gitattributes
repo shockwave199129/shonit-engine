@@ -1,0 +1,17 @@
+# The same line ends everywhere, or the vendored code and tests differ between computers
+* text=auto eol=lf
+
+*.glb binary
+*.dll binary
+*.lib binary
+*.png binary
+*.jpg binary
+*.ogg binary
+*.patch -text
+
+# Not ours, or made by a program: left out of GitHub's language statistics
+render/vendor/** linguist-vendored
+physics/vendor/** linguist-vendored
+render/shaders.h linguist-generated
+render/font_atlas.h linguist-generated
+render/font_data.blood linguist-generated

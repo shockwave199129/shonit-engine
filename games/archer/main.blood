@@ -1,0 +1,10 @@
+/// The program for players. The game itself is in the folder "game".
+namespace archer
+
+pub fn main() -> u8 {
+    provide { render.Host, physics.Solver } {
+        render.play<archer.game.Game>("The Shrine Archer", 1280, 720, archer.game.FILES, { mut a =>
+            archer.game.create(mut a)
+        }, { mut g, i, mut a => archer.game.update(mut g, i, mut a) }, archer.game.draw)
+    }
+}

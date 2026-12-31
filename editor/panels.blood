@@ -1,0 +1,631 @@
+/// What the editor shows over the level, and what clicks and keys do.
+namespace editor
+
+/// What a button does.
+@derive(Copy, Eq)
+enum Act { Save, Play, Undo, Redo, Tool { t: Tool }, Snap, Unseen, List { adding: bool }, Thing { n: u64 }, Kind { n: u64 }, Field { n: u64 }, Copy, Remove, Look, SaveClose, Close, Stay }
+
+struct Button { x: f32, y: f32, w: f32, h: f32, label: str, value: str = "", act: Act, on: bool = false, dim: bool = false }
+
+const BAR: f32 = 42.0
+const LEFT: f32 = 216.0
+const RIGHT: f32 = 232.0
+const ROW: f32 = 24.0
+/// The list on the left starts here.
+const LIST: f32 = 86.0
+
+fn Editor.rows(e: Editor) -> u64 { if e.adding { e.offers().len() } else { e.level.things.len() } }
+
+/// What a thing is called in the list: its name, or its kind and which one of them it is.
+fn Editor.title(e: Editor, n: u64) -> str {
+    let t = e.level.things[n]
+    if t.name.len() > 0 { return "${t.name} (${t.kind})" }
+    let (nth, all): (u64, u64) = (0, 0)
+    for m in 0..e.level.things.len() {
+        if e.level.things[m].kind != t.kind { continue }
+        all += 1
+        if m <= n { nth += 1 }
+    }
+    if all == 1 { t.kind.clone() } else { "${t.kind} $nth" }
+}
+
+/// Every button at the moment, from back to front.
+fn Editor.buttons(e: Editor, w: f32, h: f32) -> Vec<Button> {
+    let out: Vec<Button> = []
+    if e.asking {
+        let x = w * 0.5 - 219.0
+        for (label, act, on) in [("Save and close", Act.SaveClose, true), ("Do not save", Act.Close, false), ("Go on editing", Act.Stay, false)] {
+            out.push(Button { x, y: h * 0.5 + 6.0, w: 140.0, h: 32.0, label: label.clone(), act, on })
+            x += 149.0
+        }
+        return move out
+    }
+    let x: f32 = 8.0
+    let tools: Vec<(str, f32, Act, bool, bool)> = [
+        (if e.unsaved { "Save *" } else { "Save" }, 62.0, .Save, false, !e.unsaved), ("Play", 54.0, .Play, false, false)
+        ("Undo", 54.0, .Undo, false, e.undone.len() == 0), ("Redo", 54.0, .Redo, false, e.redone.len() == 0)
+        ("Move  W", 78.0, .Tool { t: .Move }, e.tool == .Move, false), ("Turn  E", 72.0, .Tool { t: .Turn }, e.tool == .Turn, false)
+        ("Size  R", 70.0, .Tool { t: .Size }, e.tool == .Size, false)
+        (if e.snap == 0 { "Steps: off" } else { "Steps: ${SNAPS[e.snap]} m" }, 104.0, .Snap, e.snap > 0, false)
+        ("Unseen walls", 104.0, .Unseen, e.unseen, false)
+    ]
+    for (label, wide, act, on, dim) in tools {
+        if act == .Undo || label.starts_with("Move") || act == .Snap { x += 12.0 }
+        out.push(Button { x, y: 7.0, w: wide, h: 28.0, label: label.clone(), act, on, dim })
+        x += wide + 5.0
+    }
+    out.push(Button { x: 8.0, y: BAR + 8.0, w: 97.0, h: 28.0, label: "In the level", act: .List { adding: false }, on: !e.adding })
+    out.push(Button { x: 110.0, y: BAR + 8.0, w: 98.0, h: 28.0, label: "Add", act: .List { adding: true }, on: e.adding })
+    let first = (e.scroll / ROW).to_u64()
+    let offers = e.offers()
+    for n in first..e.rows() {
+        let y = LIST + n.to_f32() * ROW - e.scroll
+        if y > h - ROW { break }
+        if y < LIST - 0.5 { continue }
+        if e.adding {
+            let kind = e.kinds.things[offers[n]].kind
+            out.push(Button { x: 8.0, y, w: LEFT - 22.0, h: ROW - 2.0, label: kind.clone(), act: .Kind { n: offers[n] }, on: e.brush == .Some(kind.clone()) })
+        } else {
+            let (hidden, _) = e.hidden(n)
+            out.push(Button { x: 8.0, y, w: LEFT - 22.0, h: ROW - 2.0, label: e.title(n), act: .Thing { n }, on: e.is_picked(n), dim: hidden })
+        }
+    }
+    if e.picked.len() > 0 {
+        let left = w - RIGHT + 10.0
+        let y = BAR + 44.0
+        for (f, name) in e.fields() {
+            if f == 3 || f == 4 || f == 7 || f == 10 { y += 8.0 }
+            let typed = e.typing == .Some(f)
+            let value = if typed { "${e.typed}|" } else if f == 10 { e.level.things[e.picked[0]].name.clone() } else { short(e.field(e.level, f)) }
+            out.push(Button { x: left, y, w: RIGHT - 20.0, h: 26.0, label: name.clone(), value: move value, act: .Field { n: f }, on: typed })
+            y += 29.0
+        }
+        y += 10.0
+        for (label, act) in [("Copy  Ctrl+D", Act.Copy), ("Go there  F", Act.Look), ("Remove  Delete", Act.Remove)] {
+            out.push(Button { x: left, y, w: RIGHT - 20.0, h: 28.0, label: label.clone(), act })
+            y += 33.0
+        }
+    }
+    move out
+}
+
+/// Two places after the point are enough to look at.
+fn short(x: f32) -> str {
+    let n = std.f32.round(x.abs() * 100.0).to_u64()
+    let tail = n % 100
+    "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / 100}.${if tail < 10 { "0" } else { "" }}$tail"
+}
+
+fn Editor.over_panel(e: Editor, x: f32, y: f32, w: f32, h: f32) -> bool {
+    let _ = h
+    e.asking || y < BAR || x < LEFT || (e.picked.len() > 0 && x > w - RIGHT)
+}
+
+/// Scrolls the list to a thing that was picked in the level.
+fn Editor.show_in_list(mut e: Editor, n: u64, h: f32) {
+    if e.adding { return }
+    let (y, room) = (n.to_f32() * ROW, h - LIST - ROW)
+    if y < e.scroll || y > e.scroll + room - ROW { e.scroll = std.num.max<f32>(y - room * 0.4, 0.0) }
+}
+
+// ---- The handles ----
+
+/// The place of the handles and how long they are.
+fn Editor.handles(e: Editor) -> Option<(math.Vec3, f32)> {
+    if e.picked.len() == 0 || e.brush is .Some(_) { return .None }
+    let n = e.picked[e.picked.len() - 1]
+    if e.tool == .Size && !e.can_grow(n) { return .None }
+    let at = e.world.get(e.world.all()[n]).pos
+    .Some((at, std.num.max<f32>(at.sub(e.eye).length() * 0.15, 0.2)))
+}
+
+/// The three directions, which for sizing are those of the thing itself.
+fn Editor.axes(e: Editor) -> [math.Vec3; 3] {
+    let q = if e.tool == .Size && e.picked.len() > 0 { e.world.get(e.world.all()[e.picked[e.picked.len() - 1]]).facing() } else { math.Quat.IDENTITY }
+    [q.mul_vec3(v(1.0, 0.0, 0.0)), q.mul_vec3(v(0.0, 1.0, 0.0)), q.mul_vec3(v(0.0, 0.0, 1.0))]
+}
+
+/// How far a point is from a line between two others, in pixels.
+fn off_line(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let len2 = dx * dx + dy * dy
+    let t = if len2 < 0.001 { 0.0 } else { std.num.clamp<f32>(((px - a.0) * dx + (py - a.1) * dy) / len2, 0.0, 1.0) }
+    engine.distance(px, py, a.0 + dx * t, a.1 + dy * t)
+}
+
+const RING: u64 = 48
+
+fn ring_at(at: math.Vec3, r: f32, n: u64) -> math.Vec3 {
+    let (s, c) = std.f32.sin_cos(n.to_f32() * 6.2831855 / RING.to_f32())
+    at.add(v(s * r, 0.0, c * r))
+}
+
+/// The handle under the mouse.
+fn Editor.handle_at(e: Editor, x: f32, y: f32, w: f32, h: f32) -> Grab {
+    let .Some((at, long)) = e.handles() else { return .Nothing }
+    let .Some(mid) = e.on_screen(at, w, h) else { return .Nothing }
+    if e.tool == .Turn {
+        for n in 0..RING {
+            if e.on_screen(ring_at(at, long, n), w, h) is .Some(a) { if e.on_screen(ring_at(at, long, n + 1), w, h) is .Some(b) { if off_line(x, y, a, b) < 8.0 { return .Ring } } }
+        }
+        return .Nothing
+    }
+    if e.tool == .Move && engine.distance(x, y, mid.0, mid.1) < 11.0 { return .Flat }
+    let (best, near): (Grab, f32) = (.Nothing, 9.0)
+    let axes = e.axes()
+    for n in 0..3u64 {
+        let .Some(end) = e.on_screen(at.add(axes[n].scale(long)), w, h) else { continue }
+        let off = off_line(x, y, mid, end)
+        if off < near {
+            near = off
+            best = if e.tool == .Move { .Line { n } } else { .Grow { n } }
+        }
+    }
+    best
+}
+
+/// Where on the grabbed handle the mouse is: along its line, or its angle in degrees.
+fn Editor.handle_far(e: Editor, g: Grab, at: math.Vec3, way: math.Vec3) -> f32 {
+    match g {
+        .Line { n } | .Grow { n } => e.along(at, e.axes()[n], way)
+        .Ring => match e.on_level(way, at.y) {
+            .Some(p) => std.f32.atan2(p.x - at.x, p.z - at.z) / DEG
+            .None => e.grab_far
+        }
+        _ => 0.0
+    }
+}
+
+// ---- Each step ----
+
+/// Takes a step's input, before the game gets to see it.
+pub fn Editor.update(mut e: Editor, i: engine.Input) -> Did needs { render.Host } {
+    if e.note_left > 0 { e.note_left -= 1 }
+    let new = e.read_files(i)
+    if !e.open {
+        if i.closing && !e.unsaved { return .Close }
+        let fixed = !e.begun && (i.new_text(0) is .Some(_) || i.new_text(e.file) is .Some(_))
+        if e.tried && !fixed && !i.closing && !e.wanted && !i.pressed(.F { n: 2 }) { return .Game }
+        e.tried = true
+        e.wanted = false
+        // The game shows what is wrong with a level that cannot be read.
+        if !e.begin() { return .Game }
+        e.open = true
+        e.asking = i.closing
+        e.grab = .Nothing
+        e.typing = .None
+        e.flying = false
+        return .Opened
+    }
+    if i.closing {
+        if !e.unsaved { return .Close }
+        e.asking = true
+        e.typing = .None
+        if e.grab != .Nothing { return e.let_go() }
+        return .Nothing
+    }
+    if new { return .Changed }
+    let did = e.work(i)
+    if did == .Play { e.open = false }
+    did
+}
+
+/// Opens it again with the next step.
+pub fn Editor.come_back(mut e: Editor) { e.wanted = true }
+
+/// A step with the editor open.
+fn Editor.work(mut e: Editor, i: engine.Input) -> Did needs { render.Host } {
+    if e.asking {
+        if i.pressed(.Escape) { e.asking = false }
+        return if i.mouse_hit { e.press(i, e.ahead(), true) } else { .Nothing }
+    }
+    let (w, h, x, y) = (i.view_w, i.view_h, i.mouse_x, i.mouse_y)
+    if e.typing is .Some(f) {
+        if i.pressed(.Escape) {
+            e.typing = .None
+            return .Nothing
+        }
+        if i.pressed(.Backspace) {
+            let all: Vec<std.text.Char> = []
+            for c in e.typed.chars() { all.push(c) }
+            let left = ""
+            for n in 0..all.len() { if n + 1 < all.len() { left.push_char(all[n]) } }
+            e.typed = move left
+        }
+        if e.typed.len() < 40 { e.typed.push(i.typed()) }
+        let click = i.mouse_hit
+        if i.pressed(.Tab) {
+            let done = e.finish_typing()
+            let all = e.fields()
+            for n in 0..all.len() { if all[n].0 == f { e.type_into(all[(n + 1) % all.len()].0) } }
+            return done
+        }
+        if i.pressed(.Enter) || click { return e.finish_typing() }
+        return .Nothing
+    }
+    e.fly(i)
+    if e.flying { return .Nothing }
+
+    let way = e.ray(x, y, w, h)
+    let over = e.over_panel(x, y, w, h)
+    e.spot = .None
+    if e.brush is .Some(_) { if !over { e.spot = e.landing(way) } }
+    if over && x < LEFT && i.wheel != 0.0 {
+        let most = std.num.max<f32>(e.rows().to_f32() * ROW - (h - LIST - ROW), 0.0)
+        e.scroll = std.num.clamp<f32>(e.scroll - i.wheel * ROW * 3.0, 0.0, std.f32.ceil(most / ROW) * ROW)
+    }
+    if i.mouse_hit { return e.press(i, way, over) }
+    if e.grab != .Nothing {
+        if i.mouse_down { return e.drag(i, way) }
+        return e.let_go()
+    }
+    e.keys(i)
+}
+
+/// Where something new would stand: on whatever the mouse points at, or before it when that is upright.
+fn Editor.landing(e: Editor, way: math.Vec3) -> Option<math.Vec3> needs { render.Host } {
+    let there = match e.hit(e.eye, way) {
+        .Some((_, far)) => {
+            let p = e.eye.add(way.scale(far - 0.05))
+            let low = match e.hit(p, v(0.0, -1.0, 0.0)) {
+                .Some((_, down)) => p.y - down
+                .None => if p.y > 0.0 { 0.0 } else { p.y }
+            }
+            Option.Some(v(p.x, if p.y > -0.05 && low < 0.0 { 0.0 } else { low }, p.z))
+        }
+        .None => e.on_level(way, 0.0)
+    }
+    let .Some(p) = there else { return .None }
+    let s = e.step()
+    .Some(v(round_to(p.x, s), if p.y.abs() < 0.12 { 0.0 } else { round_to(p.y, 0.01) }, round_to(p.z, s)))
+}
+
+fn Editor.type_into(mut e: Editor, f: u64) {
+    e.typing = .Some(f)
+    e.typed = if f == 10 { e.level.things[e.picked[0]].name.clone() } else { "" }
+}
+
+fn Editor.press(mut e: Editor, i: engine.Input, way: math.Vec3, over: bool) -> Did needs { render.Host } {
+    let (w, h, x, y) = (i.view_w, i.view_h, i.mouse_x, i.mouse_y)
+    e.from_x = x
+    e.from_y = y
+    e.moved = false
+    if over {
+        for b in e.buttons(w, h) { if x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h { return e.act(b.act, i) } }
+        return .Nothing
+    }
+    if e.brush is .Some(kind) {
+        let kind = kind.clone()
+        if e.spot is .Some(at) { return e.add(kind, at) }
+        return .Nothing
+    }
+    e.before = e.level.clone()
+    let g = e.handle_at(x, y, w, h)
+    if g != .Nothing {
+        if e.handles() is .Some((at, _)) {
+            e.grab = g
+            e.grab_at = at
+            e.grab_far = e.handle_far(g, at, way)
+            if g == .Flat { if e.on_level(way, at.y) is .Some(p) { e.grab_at = p } }
+        }
+        return .Nothing
+    }
+    let more = held(i, .Ctrl) || held(i, .Shift)
+    match e.hit(e.eye, way) {
+        .Some((n, far)) => {
+            if more {
+                if e.is_picked(n) { e.picked.retain { p => p != n } } else { e.picked.push(n) }
+            } else {
+                // The one that was clicked leads the others.
+                if e.is_picked(n) { e.picked.retain { p => p != n } } else { e.picked.clear() }
+                e.picked.push(n)
+                e.grab = .Things
+                // It is moved by its foot, on the level it stands on. Held higher up, near the height
+                // of the eyes, a small move of the mouse would be a long way.
+                let foot = e.frame(n).0
+                e.grab_at = e.eye.add(way.scale(far))
+                e.foot_x = 0.0
+                e.foot_y = 0.0
+                if foot.y < e.eye.y - 0.3 { if e.on_screen(foot, w, h) is .Some(p) {
+                    e.grab_at = foot
+                    e.foot_x = p.0 - x
+                    e.foot_y = p.1 - y
+                } }
+            }
+            e.show_in_list(n, h)
+        }
+        .None => if !more { e.picked.clear() }
+    }
+    .Nothing
+}
+
+fn Editor.act(mut e: Editor, a: Act, i: engine.Input) -> Did needs { render.Host } {
+    match a {
+        .Save => { let _ = e.save() }
+        .SaveClose => {
+            e.asking = false
+            if e.save() { return .Close }
+        }
+        .Close => return .Close
+        .Stay => e.asking = false
+        .Play => return .Play
+        .Undo => return e.go_back(false)
+        .Redo => return e.go_back(true)
+        .Tool { t } => e.tool = t
+        .Snap => e.snap = (e.snap + 1) % SNAPS.len()
+        .Unseen => e.unseen = !e.unseen
+        .List { adding } => {
+            e.adding = adding
+            e.scroll = 0.0
+            e.brush = .None
+        }
+        .Thing { n } => {
+            if held(i, .Ctrl) || held(i, .Shift) {
+                if e.is_picked(n) { e.picked.retain { p => p != n } } else { e.picked.push(n) }
+            } else if e.picked.len() == 1 && e.picked[0] == n {
+                // Clicked again: go and look.
+                e.look_at_picked()
+            } else { e.picked = [n] }
+        }
+        .Kind { n } => {
+            let kind = e.kinds.things[n].kind.clone()
+            if e.brush == .Some(kind.clone()) { e.brush = .None } else {
+                e.picked.clear()
+                e.brush = .Some(move kind)
+            }
+        }
+        .Field { n } => {
+            if n == 10 { e.type_into(n) } else {
+                e.before = e.level.clone()
+                e.grab = .Field { n }
+            }
+        }
+        .Copy => return e.copy_picked()
+        .Remove => return e.remove_picked()
+        .Look => e.look_at_picked()
+    }
+    .Nothing
+}
+
+fn Editor.drag(mut e: Editor, i: engine.Input, way: math.Vec3) -> Did needs { render.Host } {
+    let (dx, dy) = (i.mouse_x - e.from_x, i.mouse_y - e.from_y)
+    // A click with an unsteady hand moves nothing.
+    if !e.moved && dx * dx + dy * dy < 25.0 { return .Nothing }
+    e.moved = true
+    let g = e.grab
+    match g {
+        .Nothing => return .Nothing
+        .Line { n } => {
+            let by = e.handle_far(g, e.grab_at, way) - e.grab_far
+            e.shift(e.axes()[n].scale(by), n == 0, n == 1, n == 2)
+        }
+        .Flat | .Things => {
+            let way = if g == .Things { e.ray(i.mouse_x + e.foot_x, i.mouse_y + e.foot_y, i.view_w, i.view_h) } else { way }
+            let .Some(p) = e.on_level(way, e.grab_at.y) else { return .Nothing }
+            // Towards the horizon the ground goes on for ever.
+            if p.sub(e.eye).length() > 150.0 { return .Nothing }
+            e.shift(p.sub(e.grab_at), true, false, true)
+        }
+        .Ring => e.spin(within(e.handle_far(g, e.grab_at, way) - e.grab_far))
+        .Grow { n } => e.grow(n, e.handle_far(g, e.grab_at, way) - e.grab_far)
+        .Field { n } => {
+            let (per, step): (f32, f32) = if n == 3 || n >= 7 { (0.5, if e.snap == 0 { 0.0 } else { 5.0 }) } else { (0.02, e.step()) }
+            e.set_field(n, round_to(e.field(e.before, n) + dx * per, step))
+        }
+    }
+    if !e.rebuild() {
+        e.level = e.before.clone()
+        let _ = e.rebuild()
+    }
+    .Changed
+}
+
+fn Editor.let_go(mut e: Editor) -> Did needs { render.Host } {
+    let g = e.grab
+    e.grab = .Nothing
+    if !e.moved {
+        // A number that was only clicked is typed instead.
+        if g is .Field { n } { e.type_into(n) }
+        return .Nothing
+    }
+    if e.level.to_text() == e.before.to_text() { return .Nothing }
+    let old = e.before.clone()
+    e.remember(move old)
+    .Changed
+}
+
+/// A key that is down, or was for a moment since the last step.
+fn held(i: engine.Input, k: engine.Key) -> bool { i.down(k) || i.pressed(k) }
+
+fn Editor.keys(mut e: Editor, i: engine.Input) -> Did needs { render.Host } {
+    if held(i, .Ctrl) {
+        if i.pressed(.Char('z')) { return e.go_back(held(i, .Shift)) }
+        if i.pressed(.Char('y')) { return e.go_back(true) }
+        if i.pressed(.Char('s')) { let _ = e.save() }
+        if i.pressed(.Char('d')) { return e.copy_picked() }
+        if i.pressed(.Char('a')) {
+            e.picked.clear()
+            for n in 0..e.level.things.len() { if e.visible(n) { e.picked.push(n) } }
+        }
+        return .Nothing
+    }
+    if i.pressed(.Char('w')) { e.tool = .Move }
+    if i.pressed(.Char('e')) { e.tool = .Turn }
+    if i.pressed(.Char('r')) { e.tool = .Size }
+    if i.pressed(.Char('f')) { e.look_at_picked() }
+    if i.pressed(.Delete) || i.pressed(.Backspace) { return e.remove_picked() }
+    if i.pressed(.Escape) { if e.brush is .Some(_) { e.brush = .None } else { e.picked.clear() } }
+    if i.pressed(.F { n: 2 }) { return .Play }
+    // The arrows move by one step, to and from the camera and to its sides.
+    let (x, y) = ((if i.pressed(.Right) { 1.0f32 } else { 0.0 }) - (if i.pressed(.Left) { 1.0f32 } else { 0.0 }), (if i.pressed(.Up) { 1.0f32 } else { 0.0 }) - (if i.pressed(.Down) { 1.0f32 } else { 0.0 }))
+    if (x != 0.0 || y != 0.0) && e.picked.len() > 0 {
+        let (r, a) = (e.right(), e.ahead())
+        let way = r.scale(x).add(v(a.x, 0.0, a.z).normalize_or_zero().scale(y))
+        let far = std.num.max<f32>(e.step(), 0.01)
+        let by = if way.x.abs() > way.z.abs() { v(if way.x > 0.0 { far } else { 0.0 - far }, 0.0, 0.0) } else { v(0.0, 0.0, if way.z > 0.0 { far } else { 0.0 - far }) }
+        let old = e.level.clone()
+        e.before = e.level.clone()
+        e.shift(by, by.x != 0.0, false, by.z != 0.0)
+        e.remember(move old)
+        let _ = e.rebuild()
+        return .Changed
+    }
+    .Nothing
+}
+
+// ---- Drawing ----
+
+/// While the game plays, says how to come back.
+pub fn Editor.draw_over_game(e: Editor, mut f: render.Scene) {
+    e.name_window(mut f)
+    f.no_camera()
+    let text = if e.begun { if e.unsaved { "F2 goes back to the editor. Your changes are not saved yet." } else { "F2 goes back to the editor" } } else { "The editor opens when the level can be read" }
+    let wide = render.text_width(text, 13.0) + 24.0
+    f.rect((f.w - wide) * 0.5, 8.0, wide, 24.0, render.rgba(0x10191f, 0.75))
+    f.text(text, (f.w - wide) * 0.5 + 12.0, 12.0, 13.0, render.rgb(0xb9c9d3))
+}
+
+fn Editor.name_window(e: Editor, mut f: render.Scene) {
+    f.ask_close = true
+    f.title = "Shonit Editor - ${e.path}${if e.unsaved { " *" } else { "" }}"
+}
+
+/// Points the scene's camera. Call it instead of the game's own.
+pub fn Editor.aim_camera(e: Editor, mut f: render.Scene) {
+    e.name_window(mut f)
+    f.eye = e.eye
+    f.target = e.eye.add(e.ahead())
+    f.view_deg = e.view_deg
+    f.hold_mouse = e.flying
+}
+
+fn Editor.line(e: Editor, mut f: render.Scene, a: math.Vec3, b: math.Vec3, wide: f32, c: render.Color) {
+    // Only the part before the camera.
+    let ahead = e.ahead()
+    let (da, db) = (a.sub(e.eye).dot(ahead) - 0.11, b.sub(e.eye).dot(ahead) - 0.11)
+    if da < 0.0 && db < 0.0 { return }
+    let mid = a.add(b.sub(a).scale(da / (if da == db { 1.0 } else { da - db })))
+    let (a, b) = (if da < 0.0 { mid } else { a }, if db < 0.0 { mid } else { b })
+    if e.on_screen(a, f.w, f.h) is .Some(p) { if e.on_screen(b, f.w, f.h) is .Some(q) { f.line(p.0, p.1, q.0, q.1, wide, c) } }
+}
+
+fn Editor.outline(e: Editor, mut f: render.Scene, frame: (math.Vec3, math.Quat, math.Vec3), around: (math.Vec3, math.Vec3), wide: f32, c: render.Color) {
+    let (at, q, s) = frame
+    let (lo, hi) = around
+    let corners: Vec<math.Vec3> = []
+    for n in 0..8u64 {
+        let p = v(if n % 2 == 1 { hi.x } else { lo.x }, if n / 2 % 2 == 1 { hi.y } else { lo.y }, if n / 4 == 1 { hi.z } else { lo.z })
+        corners.push(at.add(q.mul_vec3(p.mul(s))))
+    }
+    for (a, b) in [(0u64, 1u64), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] { e.line(mut f, corners[a], corners[b], wide, c) }
+}
+
+const INK: u32 = 0xeef4f7
+
+fn axis_color(n: u64) -> render.Color { render.rgb([0xff5a4au32, 0x7fd858, 0x4aa3ff][n]) }
+
+/// Draws everything of the editor. Call it last.
+pub fn Editor.draw(e: Editor, mut f: render.Scene) {
+    f.no_camera()
+    let (w, h) = (f.w, f.h)
+    let ids = e.world.all()
+    for n in 0..ids.len() {
+        let (hidden, solid) = e.hidden(n)
+        if !hidden || !e.visible(n) || e.is_picked(n) { continue }
+        let t = e.world.get(ids[n])
+        let c = if solid { render.rgba(0x6fc3ff, 0.55) } else { render.rgba(0xff8a5c, 0.9) }
+        e.outline(mut f, e.frame(n), e.boxes[n], 1.5, c)
+        if !solid && t.pos.sub(e.eye).length() < 45.0 {
+            if e.on_screen(t.pos.add(v(0.0, e.boxes[n].1.y + 0.15, 0.0)), w, h) is .Some(p) { f.text(t.kind, p.0 - render.text_width(t.kind, 12.0) * 0.5, p.1 - 14.0, 12.0, c) }
+        }
+    }
+    for n in e.picked { if n < ids.len() { e.outline(mut f, e.frame(n), e.boxes[n], 2.0, render.rgb(0xffc53a)) } }
+    if e.brush is .Some(kind) { if e.spot is .Some(at) {
+        e.line(mut f, at.add(v(-0.5, 0.0, 0.0)), at.add(v(0.5, 0.0, 0.0)), 2.5, axis_color(0))
+        e.line(mut f, at.add(v(0.0, 0.0, -0.5)), at.add(v(0.0, 0.0, 0.5)), 2.5, axis_color(2))
+        e.line(mut f, at, at.add(v(0.0, 1.0, 0.0)), 2.5, axis_color(1))
+        if e.on_screen(at.add(v(0.0, 1.1, 0.0)), w, h) is .Some(p) { f.text(kind, p.0 + 6.0, p.1 - 10.0, 14.0, render.rgb(INK)) }
+    } }
+    e.draw_handles(mut f)
+    e.draw_panels(mut f)
+}
+
+fn Editor.draw_handles(e: Editor, mut f: render.Scene) {
+    let .Some((at, long)) = e.handles() else { return }
+    let .Some(mid) = e.on_screen(at, f.w, f.h) else { return }
+    if e.tool == .Turn {
+        let c = if e.grab == .Ring { render.rgb(0xffffff) } else { axis_color(1) }
+        for n in 0..RING { e.line(mut f, ring_at(at, long, n), ring_at(at, long, n + 1), 3.5, c) }
+        return
+    }
+    let axes = e.axes()
+    for n in 0..3u64 {
+        let held = e.grab == .Line { n } || e.grab == .Grow { n }
+        let c = if held { render.rgb(0xffffff) } else { axis_color(n) }
+        let .Some(end) = e.on_screen(at.add(axes[n].scale(long)), f.w, f.h) else { continue }
+        f.line(mid.0, mid.1, end.0, end.1, 4.0, c)
+        if e.tool == .Size { f.rect(end.0 - 6.0, end.1 - 6.0, 12.0, 12.0, c) } else {
+            let len = std.num.max<f32>(engine.distance(mid.0, mid.1, end.0, end.1), 1.0)
+            let (dx, dy) = ((end.0 - mid.0) / len, (end.1 - mid.1) / len)
+            f.tri(end.0 + dx * 14.0, end.1 + dy * 14.0, end.0 - dy * 7.0, end.1 + dx * 7.0, end.0 + dy * 7.0, end.1 - dx * 7.0, c)
+        }
+    }
+    if e.tool == .Move { f.rect(mid.0 - 7.0, mid.1 - 7.0, 14.0, 14.0, if e.grab == .Flat { render.rgb(0xffffff) } else { render.rgb(0xffc53a) }) }
+}
+
+fn Editor.draw_panels(e: Editor, mut f: render.Scene) {
+    let (w, h) = (f.w, f.h)
+    let back = render.rgba(0x10191f, 0.9)
+    f.rect(0.0, 0.0, w, BAR, back)
+    f.rect(0.0, BAR, LEFT, h - BAR, back)
+    if e.picked.len() > 0 {
+        f.rect(w - RIGHT, BAR, RIGHT, h - BAR, back)
+        let title = if e.picked.len() == 1 { e.title(e.picked[0]) } else { "${e.picked.len()} things" }
+        f.text(fitted(title, 16.0, RIGHT - 24.0), w - RIGHT + 12.0, BAR + 14.0, 16.0, render.rgb(0xffffff))
+    }
+    if e.asking {
+        f.rect(0.0, 0.0, w, h, render.rgba(0x05090c, 0.6))
+        f.rect(w * 0.5 - 240.0, h * 0.5 - 66.0, 480.0, 126.0, render.rgb(0x1b2830))
+        f.text_middle("Save your changes to the level?", h * 0.5 - 42.0, 20.0, render.rgb(0xffffff))
+    }
+    for b in e.buttons(w, h) {
+        let list = match b.act { .Thing { .. } | .Kind { .. } => true, _ => false }
+        let field = b.act is .Field { .. }
+        if b.on { f.rect(b.x, b.y, b.w, b.h, render.rgb(0x2f7fb8)) } else if !list { f.rect(b.x, b.y, b.w, b.h, render.rgba(0xffffff, if field { 0.06 } else { 0.11 })) }
+        let ink = render.rgba(INK, if b.dim && !b.on { 0.45 } else { 1.0 })
+        let size: f32 = 13.0
+        let line = b.y + (b.h - size * 1.2) * 0.5
+        let text = fitted(b.label, size, b.w - 12.0)
+        if list || field { f.text(text, b.x + 8.0, line, size, ink) } else { f.text(text, b.x + (b.w - render.text_width(text, size)) * 0.5, line, size, ink) }
+        if field { f.text(b.value, b.x + b.w - 10.0 - render.text_width(b.value, size), line, size, ink) }
+    }
+    let rows = e.rows().to_f32() * ROW
+    let room = h - LIST - ROW
+    if rows > room { f.rect(LEFT - 8.0, LIST + e.scroll / rows * room, 4.0, std.num.max<f32>(room * room / rows, 18.0), render.rgba(0xffffff, 0.35)) }
+    let help = if e.brush is .Some(_) { "Click to put it there    Escape stops adding    Hold the right button to fly" }
+        else if e.typing is .Some(_) { "Type a value    Enter takes it    Tab goes on to the next    Escape leaves it as it was" }
+        else if e.flying { "W A S D fly    E up    Q down    Shift faster" }
+        else { "Hold the right button to look and fly with W A S D    Click picks, Ctrl+click picks more    Drag to move    F2 plays" }
+    let wide = render.text_width(help, 13.0) + 24.0
+    let mid = LEFT + (w - LEFT - (if e.picked.len() > 0 { RIGHT } else { 0.0 })) * 0.5
+    f.rect(mid - wide * 0.5, h - 30.0, wide, 24.0, render.rgba(0x10191f, 0.75))
+    f.text(help, mid - wide * 0.5 + 12.0, h - 26.0, 13.0, render.rgb(0xb9c9d3))
+    if e.note_left > 0 {
+        let wide = render.text_width(e.note, 15.0) + 32.0
+        f.rect(mid - wide * 0.5, BAR + 12.0, wide, 32.0, render.rgba(0x2b1f10, 0.95))
+        f.text(e.note, mid - wide * 0.5 + 16.0, BAR + 19.0, 15.0, render.rgb(0xffe0a8))
+    }
+}
+
+/// Cuts a text that is too long for its place.
+fn fitted(text: str, size: f32, room: f32) -> str {
+    if render.text_width(text, size) <= room { return text.clone() }
+    let out = ""
+    for c in text.chars() {
+        let next = out.clone()
+        next.push_char(c)
+        if render.text_width("$next...", size) > room { return "$out..." }
+        out = move next
+    }
+    move out
+}

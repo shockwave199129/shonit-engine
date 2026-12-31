@@ -1,0 +1,46 @@
+/// The islands of Crystal Island in the editor.
+namespace studio
+
+struct Island { game: crystal.game.Session, number: u64, ed: editor.Editor }
+
+fn make_island(mut a: render.Assets, number: u64) -> Island needs { render.Host } {
+    let texts = a.texts()
+    let s = crystal.game.create(mut a, number)
+    let p = s.game.feet()
+    let ed = editor.Editor.new(crystal.game.FILES, number, texts, s.game.art.names, p.add(math.Vec3.new(3.0, 5.0, 9.0)), p.add(math.Vec3.new(0.0, 1.0, 0.0)))
+    Island { game: move s, number, ed: move ed }
+}
+
+fn Island.step(mut s: Island, i: engine.Input, mut a: render.Audio) -> engine.Next needs { render.Host } {
+    s.ed.look_speed = s.game.menu.settings.look_speed
+    match s.ed.update(i) {
+        .Nothing | .Opened | .Changed => {}
+        .Play => {
+            // The player may have gone on to another island.
+            s.game.game.go_to(s.number)
+            s.game.game.try_level(s.ed.text())
+        }
+        .Close => return .Quit
+        // Leaving the game only leads back here.
+        .Game => if crystal.game.step(mut s.game, i, mut a) is .Quit { s.ed.come_back() }
+    }
+    .Continue
+}
+
+fn show_island(s: Island, mut f: render.Scene) {
+    if !s.ed.open {
+        crystal.game.show(s.game, mut f)
+        s.ed.draw_over_game(mut f)
+        return
+    }
+    crystal.game.light(mut f)
+    f.fog = 0.0
+    s.game.quality(mut f)
+    s.ed.aim_camera(mut f)
+    s.game.game.art.draw_island(s.ed.world, mut f)
+    s.ed.draw(mut f)
+}
+
+fn edit_crystal(number: u64) -> u8 needs { render.Host } {
+    render.play<Island>("Level editor, Crystal Island", 1280, 720, crystal.game.FILES, { mut a => make_island(mut a, number) }, { mut s, i, mut a => s.step(i, mut a) }, show_island)
+}

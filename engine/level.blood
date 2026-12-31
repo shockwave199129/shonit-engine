@@ -1,0 +1,175 @@
+/// Level files.
+namespace engine
+
+/// What is wrong with a level file, in words a player could act on.
+pub struct BadLevel { pub why: str }
+
+/// The lines of a text file, without Windows line endings or blank lines at the end.
+pub fn lines_of(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    for l in std.text.split_views(text, "\n") {
+        let end = if l.ends_with("\r") { l.len() - 1 } else { l.len() }
+        lines.push(l[0..end].clone())
+    }
+    let n = lines.len()
+    while n > 0 && lines[n - 1].trim().len() == 0 { n -= 1 }
+    lines.truncate(n)
+    move lines
+}
+
+/// One mesh of a thing's appearance. `at` and `size` place it inside the thing.
+@derive(std.Json)
+pub struct Look {
+    pub mesh: str
+    pub texture: str = "white"
+    /// A colour such as "#6be7ff" that tints the mesh.
+    pub color: str = "#ffffff"
+    pub at: Vec<f32> = []
+    pub size: Vec<f32> = []
+}
+
+/// The box a thing bumps with. `how` is "solid" for things to stand on, "mover" for things that fall
+/// and walk, "touch" for things that only notice being touched, or "loose" for things that fall, tumble
+/// and can be pushed. Loose ones need `physics.step`.
+@derive(std.Json)
+pub struct Body {
+    pub how: str
+    pub size: Vec<f32> = []
+    pub at: Vec<f32> = []
+    /// "box", "ball" or "tube". A ball is as wide as the first size, and so is a tube.
+    pub shape: str = "box"
+    /// In kilograms. Left out, it follows from the size, as if it were a wooden crate.
+    pub weight: f32 = 0.0
+    /// From 0 for a sandbag to 1 for a rubber ball.
+    pub bounce: f32 = 0.0
+    /// From 0 for ice to 1 for rubber.
+    pub grip: f32 = 0.6
+}
+
+/// A trip from where the thing stands to another place and back, over and over.
+@derive(std.Json)
+pub struct Path {
+    pub to: Vec<f32>
+    /// How long the trip takes one way.
+    pub seconds: f32
+}
+
+/// One thing in a 3D level: what kind it is, where it is, and any components. Components left out come
+/// from the thing of the same kind in the game's file of kinds. Positions are the middle of the
+/// thing's underside, with y up.
+@derive(std.Json)
+pub struct Thing {
+    pub kind: str
+    /// For finding one particular thing. Most have none.
+    pub name: str = ""
+    pub at: Vec<f32> = []
+    /// Width, height and depth. Left out, it is 1 each way.
+    pub size: Vec<f32> = []
+    /// Turn about the up axis, in degrees.
+    pub turn: f32 = 0.0
+    /// How it leans about its own x, y and z axes, in degrees, such as `[20, 0, 0]` for a slope.
+    pub tilt: Vec<f32> = []
+    pub look: Vec<Look> = []
+    pub body: Option<Body> = Option.None
+    pub path: Option<Path> = Option.None
+    /// Degrees it turns in a second.
+    pub spin: f32 = 0.0
+    /// How far it floats up and down.
+    pub bob: f32 = 0.0
+}
+
+/// A 3D level, or a game's file of kinds, kept as JSON.
+@derive(std.Json)
+pub struct Level {
+    pub name: str = ""
+    /// Whether there is ground at height 0. Without it, things can fall for ever.
+    pub ground: bool = true
+    pub things: Vec<Thing>
+}
+
+/// Reads the JSON. `World.load` checks what the things say.
+pub fn Level.parse(text: str) -> Level fails { BadLevel } {
+    let l = std.json.decode<Level>(text) catch { std.json.Bad { at, expected, field, .. } => {
+        let line: u64 = 1
+        let bytes = std.bytes.of_str(text)
+        for n in 0..std.num.min<u64>(at, bytes.len()) { if bytes[n] == 10 { line += 1 } }
+        let place = match field { .Some(f) => " in \"$f\"", .None => "" }
+        fail BadLevel { why: "Line $line$place: something is missing or misplaced here,\nor at the end of the line before. It wanted $expected." }
+    } }
+    move l
+}
+
+priv const LINE: str = ",\n    "
+
+/// A number as short as it can be, to a tenth of a millimetre.
+priv fn plain(v: f32) -> str {
+    let n = std.f32.round(v.abs() * 10000.0).to_u64()
+    let (whole, part) = (n / 10000, n % 10000)
+    let out = if v < 0.0 && n > 0 { "-$whole" } else { "$whole" }
+    if part > 0 {
+        let digits = "${10000 + part}"
+        let end = digits.len()
+        while std.bytes.of_str(digits)[end - 1] == 48 { end -= 1 }
+        out.push(".${digits[1..end]}")
+    }
+    move out
+}
+
+priv fn row(v: Vec<f32>) -> str {
+    let out = "["
+    for n in 0..v.len() {
+        if n > 0 { out.push(", ") }
+        out.push(plain(v[n]))
+    }
+    out.push("]")
+    move out
+}
+
+/// One line of a level file. Whatever a thing leaves to its kind stays out.
+pub fn Thing.to_text(t: Thing) -> str {
+    let out = "{\"kind\": ${std.json.encode(t.kind)}"
+    if t.name.len() > 0 { out.push(", \"name\": ${std.json.encode(t.name)}") }
+    if t.at.len() > 0 { out.push(", \"at\": ${row(t.at)}") }
+    if t.size.len() > 0 { out.push(", \"size\": ${row(t.size)}") }
+    if t.turn != 0.0 { out.push(", \"turn\": ${plain(t.turn)}") }
+    if t.tilt.len() > 0 { out.push(", \"tilt\": ${row(t.tilt)}") }
+    if t.look.len() > 0 {
+        out.push(", \"look\": [")
+        for n in 0..t.look.len() {
+            let l = t.look[n]
+            out.push("${if n > 0 { ", " } else { "" }}{\"mesh\": ${std.json.encode(l.mesh)}, \"texture\": ${std.json.encode(l.texture)}, \"color\": ${std.json.encode(l.color)}")
+            if l.at.len() > 0 { out.push(", \"at\": ${row(l.at)}") }
+            if l.size.len() > 0 { out.push(", \"size\": ${row(l.size)}") }
+            out.push("}")
+        }
+        out.push("]")
+    }
+    if t.body is .Some(b) {
+        out.push(", \"body\": {\"how\": ${std.json.encode(b.how)}")
+        if b.size.len() > 0 { out.push(", \"size\": ${row(b.size)}") }
+        if b.at.len() > 0 { out.push(", \"at\": ${row(b.at)}") }
+        out.push(", \"shape\": ${std.json.encode(b.shape)}, \"weight\": ${plain(b.weight)}, \"bounce\": ${plain(b.bounce)}, \"grip\": ${plain(b.grip)}}")
+    }
+    if t.path is .Some(p) { out.push(", \"path\": {\"to\": ${row(p.to)}, \"seconds\": ${plain(p.seconds)}}") }
+    if t.spin != 0.0 { out.push(", \"spin\": ${plain(t.spin)}") }
+    if t.bob != 0.0 { out.push(", \"bob\": ${plain(t.bob)}") }
+    out.push("}")
+    move out
+}
+
+/// The text of a level file, with a line for each thing. `Level.parse` reads it back.
+pub fn Level.to_text(l: Level) -> str {
+    let out = "{\n  \"name\": ${std.json.encode(l.name)},\n"
+    if !l.ground { out.push("  \"ground\": false,\n") }
+    out.push("  \"things\": [")
+    for n in 0..l.things.len() { out.push("${if n == 0 { "\n    " } else { LINE }}${l.things[n].to_text()}") }
+    out.push("\n  ]\n}\n")
+    move out
+}
+
+/// Every thing of one kind.
+pub fn Level.count(l: Level, kind: str) -> u64 {
+    let n: u64 = 0
+    for t in l.things { if t.kind == kind { n += 1 } }
+    n
+}

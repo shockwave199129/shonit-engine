@@ -1,0 +1,94 @@
+/// The first test of the new renderer: a textured, spinning crate that cuts through a stone slab.
+/// Arrows or mouse drag turn the camera, the wheel zooms, Space stops the spin, B adds 10,000 cubes,
+/// then 100,000, then none, V stops waiting for the screen's refresh to show the real speed, Escape
+/// quits.
+namespace cube
+
+pub struct Game {
+    crate_mesh: render.MeshId
+    slab: render.MeshId
+    floor: render.MeshId
+    wood: render.TextureId
+    stone: render.TextureId
+    tiles: render.TextureId
+    spin: f32 = 0.6
+    turn: f32 = 0.5
+    lift: f32 = 0.45
+    far: f32 = 6.0
+    spinning: bool = true
+    crowd: u64 = 0
+    vsync: bool = true
+}
+
+/// A cheap repeatable speckle from 0 to 15 for each pixel.
+@overflow(wrap)
+priv fn speckle(x: u64, y: u64) -> u32 {
+    let n = (x * 374761393u64 + y * 668265263u64) ^ 0x5bf03635u64
+    ((n ^ (n >> 13u64)) * 1274126177u64 >> 20u64 & 15u64).to_u32()
+}
+
+priv fn grey(v: u32) -> u32 { v << 16u32 | v << 8u32 | v }
+
+pub fn load(mut a: render.Assets) -> Game {
+    let wood = a.image(render.Image.paint(128, 128, { (x: u64, y: u64) -> u32 =>
+        let edge = x < 12 || y < 12 || x >= 116 || y >= 116
+        let brace = (x.to_i64() - y.to_i64()).abs() < 9
+        let gap = y % 26 < 2 && !edge && !brace
+        let base = if gap { 40u32 } else if edge || brace { 150u32 } else { 185u32 }
+        let v = base + speckle(x / 7, y) * 2
+        v << 16u32 | (v * 7 / 10) << 8u32 | v * 4 / 10
+    }))
+    let stone = a.image(render.Image.paint(64, 64, { (x: u64, y: u64) -> u32 => grey(150 + speckle(x, y) * 4) }))
+    let tiles = a.image(render.Image.paint(64, 64, { (x: u64, y: u64) -> u32 =>
+        if (x / 32 + y / 32) % 2 == 0 { 0x5d8f57 } else { 0x6ea566 }
+    }))
+    Game {
+        crate_mesh: a.mesh(render.MeshData.box(1.0, 1.0, 1.0))
+        slab: a.mesh(render.MeshData.box(3.2, 0.25, 3.2))
+        floor: a.mesh(render.MeshData.floor(200.0, 100.0))
+        wood, stone, tiles
+    }
+}
+
+pub fn update(mut g: Game, i: engine.Input, mut _a: render.Audio) -> engine.Next {
+    if i.pressed(.Escape) { return .Quit }
+    if i.pressed(.Space) { g.spinning = !g.spinning }
+    if i.pressed(.Char('b')) { g.crowd = match g.crowd { 0 => 10000, 10000 => 100000, _ => 0 } }
+    if i.pressed(.Char('v')) { g.vsync = !g.vsync }
+    if g.spinning { g.spin += 0.015 }
+    g.turn += i.axis_x() * 0.03
+    let lift = g.lift - i.axis_y() * 0.02
+    if i.mouse_down {
+        g.turn -= i.mouse_dx * 0.008
+        lift += i.mouse_dy * 0.008
+    }
+    g.lift = std.num.clamp<f32>(lift, 0.05, 1.4)
+    g.far = std.num.clamp<f32>(g.far - i.wheel * 0.5, 3.0, 60.0)
+    .Continue
+}
+
+pub fn draw(g: Game, mut s: render.Scene) {
+    let (st, ct) = std.f32.sin_cos(g.turn)
+    let (sl, cl) = std.f32.sin_cos(g.lift)
+    s.eye = math.Vec3.new(st * cl * g.far, sl * g.far, ct * cl * g.far)
+    s.vsync = g.vsync
+    s.title = "${s.fps} fps, ${26 + g.crowd * 12} triangles, ${s.device}"
+    s.draw(g.floor, g.tiles, math.Mat4.from_translation(math.Vec3.new(0.0, -1.5, 0.0)), 0xffffff)
+    s.draw(g.slab, g.stone, math.Mat4.IDENTITY, 0xffffff)
+    let tilt = math.Quat.from_axis_angle(math.Vec3.new(0.6, 1.0, 0.2).normalize_or_zero(), g.spin)
+    s.draw(g.crate_mesh, g.wood, math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.5, 1.5, 1.5), tilt, math.Vec3.ZERO), 0xffffff)
+    for n in 0..g.crowd {
+        let x = (n % 200).to_f32() - 99.5
+        let z = 0.0 - (n / 200).to_f32() - 5.0
+        let up = std.f32.sin(x * 0.3 + g.spin * 3.0) * std.f32.sin(z * 0.3) * 0.8
+        let at = math.Mat4.from_scale_rotation_translation(math.Vec3.new(0.6, 0.6, 0.6), math.Quat.IDENTITY, math.Vec3.new(x, up, z))
+        s.draw(g.crate_mesh, g.wood, at, 0xffffff)
+    }
+    s.rect(16.0, 16.0, 330.0, 74.0, render.rgba(0x10202c, 0.7))
+    s.text("${s.fps} fps", 30.0, 24.0, 28.0, render.rgb(0xffffff))
+    s.text("Arrows or drag: turn    Wheel: zoom\nSpace: spin    B: more cubes    V: real speed", 30.0, 58.0, 11.0, render.rgb(0xc9dbe6))
+}
+
+pub fn main() -> u8 {
+    provide { render.Host } { render.play<Game>("Cube test", 960, 640, [], load, update, draw) }
+}

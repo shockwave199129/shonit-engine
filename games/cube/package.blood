@@ -1,0 +1,9 @@
+Package {
+    name: "cube"
+    entry: "cube.main"
+    deps: [
+        Dep { name: "engine" }
+        Dep { name: "math", source: .Blood }
+        Dep { name: "render", allow_ffi: true }
+    ]
+}
