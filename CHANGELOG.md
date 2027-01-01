@@ -10,6 +10,7 @@
 - Steam, smoke, sparks, dust, drips and fire that the graphics card works out by itself, lit by lamps: `air` in a level file
 - Water for flooded rooms, with waves, reflections, foam and rings round whoever wades: `water` in a level file
 - Cloth that hangs, swings and gives way to whoever walks through: `cloth` in a level file
+- Games that save by themselves: a start page with Continue and New game, `menu.checkpoint`, and "Load last checkpoint" in the pause menu
 
 ## 0.3.0
 

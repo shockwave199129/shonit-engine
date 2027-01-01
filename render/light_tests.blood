@@ -280,3 +280,40 @@ test "a player changes a key in the menu, and it is still so next time" {
         assert next.controls.name_of("Jump", false) == "C" && next.controls.name_of("Jump", true) == "Y"
     }
 }
+
+test "a game that saves by itself opens with Continue or New game" {
+    provide { render.Host } {
+        assert render.Host.app(std.bytes.of_str("Engine tests checkpoints").view_of()) == 1
+        for _ in 0..2 { render.store("auto.sav", "") catch { render.Failed { .. } => { assert false } } }
+        let m = render.GameMenu.new(false)
+        m.begin_with("A Game")
+        assert m.starting() && m.open
+        tap(mut m, .Escape)
+        assert m.starting()
+        // Nothing to go on with, so the first row begins a game.
+        let enter = engine.Input.new()
+        enter.key_down(.Enter)
+        assert m.update(enter) == .Restart && !m.open && !m.starting()
+        m.checkpoint("The bridge", "one")
+        m.checkpoint("The tower", "two")
+        // Next time there is, and going on asks nothing.
+        let n = render.GameMenu.new(false)
+        n.begin_with("A Game")
+        assert n.update(enter) == .Load { slot: render.AUTO } && !n.open
+        assert n.load(render.AUTO, false) == .Some("two") && n.load(render.AUTO, true) == .Some("one")
+        // Settings lead back to the start page, and a new game asks first.
+        let o = render.GameMenu.new(false)
+        o.begin_with("A Game")
+        tap(mut o, .Down)
+        tap(mut o, .Down)
+        tap(mut o, .Enter)
+        tap(mut o, .Escape)
+        assert o.starting()
+        tap(mut o, .Up)
+        assert o.update(enter) == .Nothing
+        let _ = o.update(engine.Input.new())
+        assert o.update(enter) == .Restart
+        // The old one is gone, its spare too.
+        for spare in [false, true] { assert (o.load(render.AUTO, spare) ?? "") == "" }
+    }
+}

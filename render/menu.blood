@@ -5,16 +5,19 @@
 /// game knows what there is to save: `update` says what the player asked for.
 namespace render
 
-/// What the player asked for. Slot 0 is the quick save, and 1 to 3 are the ones in the menu.
+/// What the player asked for. Slot 0 is the quick save, and 1 to 3 are the ones in the menu. `AUTO` is the last checkpoint.
 @derive(Copy, Eq)
 pub enum Wish { Nothing, Save { slot: u64 }, Load { slot: u64 }, Restart, Quit }
 
+/// The slot of the last checkpoint, for games that save by themselves.
+pub const AUTO: u64 = 4
+
 @derive(Copy, Eq)
-priv enum Page { Main, Settings, Save, Load, Keys }
+priv enum Page { Start, Main, Settings, Save, Load, Keys }
 
 /// What a row in the menu does.
 @derive(Copy)
-priv enum Does { Resume, Open { page: Page }, Slot { slot: u64 }, Restart, Quit, Back, Slide { n: u64 }, Flip { n: u64 }, Bind { n: u64 }, Usual }
+priv enum Does { Resume, Continue, Fresh, Open { page: Page }, Slot { slot: u64 }, Restart, Quit, Back, Slide { n: u64 }, Flip { n: u64 }, Bind { n: u64 }, Usual }
 
 priv struct Row {
     label: str
@@ -32,6 +35,10 @@ pub struct GameMenu {
     pub settings: Settings = Settings {}
     /// Whether this game can be saved.
     pub saves: bool = true
+    /// The game's name on its start page, for games that save by themselves. `begin_with` sets it.
+    priv title: str = ""
+    /// Whether the player has gone past the start page.
+    priv begun: bool = true
     /// For 2D games: leaves out the settings that only change 3D.
     pub flat: bool = false
     /// What the player can change keys for. Set it with `let_change`, and read input through its `translate`.
@@ -44,9 +51,11 @@ pub struct GameMenu {
     priv page: Page = .Main
     priv at: u64 = 0
     /// When each slot was saved, or nothing.
-    priv slots: Vec<str> = ["", "", "", ""]
+    priv slots: Vec<str> = ["", "", "", "", ""]
     priv note: str = ""
     priv note_left: u64 = 0
+    /// A note that should not be in the way: small, in the corner.
+    priv aside: bool = false
     /// How long a direction has been held, for sliders and long lists.
     priv held: u64 = 0
     priv pushed_x: f32 = 0.0
@@ -63,6 +72,41 @@ pub fn GameMenu.new(saves: bool) -> GameMenu needs { Host } {
     move m
 }
 
+/// For a game that saves by itself at checkpoints. It opens on a page with "Continue" and "New game", and there is only ever
+/// one saved game: a new one throws the old one away. Call `checkpoint` whenever the player has got somewhere. The game gets
+/// `Load` with the slot `AUTO` for going on, and `Restart` for beginning.
+pub fn GameMenu.begin_with(mut m: GameMenu, title: str) {
+    m.title = title.clone()
+    m.saves = false
+    m.begun = false
+    m.open = true
+    m.go(.Start)
+}
+
+/// Goes past the start page at once, for editors and tests.
+pub fn GameMenu.skip_start(mut m: GameMenu) {
+    m.begun = true
+    m.open = false
+}
+
+/// Whether the start page is still there, or a page that was opened from it. Nothing of the game has to be shown then but its
+/// world.
+pub fn GameMenu.starting(m: GameMenu) -> bool { m.open && !m.begun }
+
+/// Keeps the game as the last checkpoint. `place` and `game` are as in `save`. The checkpoint before it stays as a spare.
+pub fn GameMenu.checkpoint(mut m: GameMenu, place: str, game: str) needs { Host } {
+    let why = { store(file_of(AUTO), "$place, ${now()}\n$game")?; "" } catch { Failed { why } => move why }
+    m.say(if why.len() == 0 { "Checkpoint" } else { "Could not save: $why" })
+    m.aside = why.len() == 0
+    m.look_up_slots()
+}
+
+/// Throws the last checkpoint away, and the spare too.
+priv fn GameMenu.forget(mut m: GameMenu) needs { Host } {
+    for _ in 0..2 { store(file_of(AUTO), "") catch { Failed { why } => m.say("Could not remove the old game: $why") } }
+    m.look_up_slots()
+}
+
 /// Lets the player change the keys for these. What was changed last time counts at once.
 pub fn GameMenu.let_change(mut m: GameMenu, move list: Vec<engine.Control>) {
     m.controls.list = move list
@@ -73,14 +117,15 @@ pub fn GameMenu.let_change(mut m: GameMenu, move list: Vec<engine.Control>) {
 pub fn GameMenu.say(mut m: GameMenu, text: str) {
     m.note = text.clone()
     m.note_left = 120
+    m.aside = false
 }
 
-priv fn file_of(slot: u64) -> str { if slot == 0 { "quick.sav" } else { "slot$slot.sav" } }
+priv fn file_of(slot: u64) -> str { if slot == 0 { "quick.sav" } else if slot == AUTO { "auto.sav" } else { "slot$slot.sav" } }
 
 priv fn GameMenu.look_up_slots(mut m: GameMenu) needs { Host } {
-    for n: u64 in 0..4 {
+    for n: u64 in 0..5 {
         m.slots[n] = ""
-        if fetch(file_of(n), false) is .Some(text) { m.slots[n] = engine.lines_of(text)[0].clone() }
+        if fetch(file_of(n), false) is .Some(text) { if text.len() > 0 { m.slots[n] = engine.lines_of(text)[0].clone() } }
     }
 }
 
@@ -110,8 +155,23 @@ priv const SLIDES: u64 = 6
 priv fn GameMenu.rows(m: GameMenu) -> Vec<Row> {
     let o = m.settings
     match m.page {
+        .Start => {
+            let rows: Vec<Row> = []
+            if m.slots[AUTO].len() > 0 { rows.push(Row { label: "Continue", value: m.slots[AUTO].clone(), does: .Continue }) }
+            rows.push(Row { label: "New game", does: .Fresh })
+            rows.push(Row { label: "Settings", does: .Open { page: .Settings } })
+            rows.push(Row { label: "Quit", does: .Quit })
+            move rows
+        }
         .Main => {
             let rows: Vec<Row> = [Row { label: "Resume", does: .Resume }]
+            if m.title.len() > 0 {
+                rows.push(Row { label: "Load last checkpoint", value: m.slots[AUTO].clone(), does: .Continue, off: m.slots[AUTO].len() == 0 })
+                rows.push(Row { label: "Settings", does: .Open { page: .Settings } })
+                rows.push(Row { label: "New game", does: .Fresh })
+                rows.push(Row { label: "Quit", does: .Quit })
+                return move rows
+            }
             if m.saves {
                 rows.push(Row { label: "Save game", does: .Open { page: .Save } })
                 rows.push(Row { label: "Load game", does: .Open { page: .Load } })
@@ -273,8 +333,9 @@ pub fn GameMenu.update(mut m: GameMenu, i: engine.Input) -> Wish needs { Host } 
         return .Nothing
     }
     let main = m.page is .Main
-    if i.pressed(.PadStart) || (main && (i.pressed(.Escape) || i.pressed(.PadB))) { return m.close() }
-    if i.pressed(.Escape) || i.pressed(.PadB) || i.pressed(.Backspace) {
+    if m.page is .Start && (i.pressed(.PadStart) || i.pressed(.Escape) || i.pressed(.PadB) || i.pressed(.Backspace)) { return .Nothing }
+    if (i.pressed(.PadStart) && m.begun) || (main && (i.pressed(.Escape) || i.pressed(.PadB))) { return m.close() }
+    if i.pressed(.Escape) || i.pressed(.PadB) || i.pressed(.Backspace) || i.pressed(.PadStart) {
         m.leave()
         return .Nothing
     }
@@ -304,6 +365,17 @@ pub fn GameMenu.update(mut m: GameMenu, i: engine.Input) -> Wish needs { Host } 
     match rows[m.at].does {
         .Resume => { if go { return m.close() } }
         .Open { page } => { if go { m.go(page) } }
+        .Continue => { if go && (!m.begun || m.sure("Pick it again. What happened since then is lost.")) {
+            m.begun = true
+            let _ = m.close()
+            return .Load { slot: AUTO }
+        } }
+        .Fresh => { if go && (m.slots[AUTO].len() == 0 || m.sure("Pick New game again. Your saved game will be removed.")) {
+            m.forget()
+            m.begun = true
+            let _ = m.close()
+            return .Restart
+        } }
         .Back => { if go { m.leave() } }
         .Usual => { if go {
             m.controls.reset()
@@ -323,7 +395,10 @@ pub fn GameMenu.update(mut m: GameMenu, i: engine.Input) -> Wish needs { Host } 
             let _ = m.close()
             return .Restart
         } }
-        .Quit => { if go && (!m.saves || m.sure("Pick Quit again. What is not saved is lost.")) { return .Quit } }
+        .Quit => {
+            let why = if m.title.len() > 0 { "Pick Quit again. You will go on from the last checkpoint." } else { "Pick Quit again. What is not saved is lost." }
+            if go && (!m.begun || (m.title.len() == 0 && !m.saves) || m.sure(why)) { return .Quit }
+        }
         .Slot { slot } => { if go {
             if m.page is .Save {
                 if m.slots[slot].len() > 0 && !m.sure("Pick it again to replace that saved game.") { return .Nothing }
@@ -379,9 +454,10 @@ priv fn GameMenu.leave(mut m: GameMenu) {
         m.at = m.rows().len() - 2
         return
     }
-    let row: u64 = match m.page { .Settings => if m.saves { 3 } else { 1 }, .Save => 1, .Load => 2, _ => 0 }
-    m.go(.Main)
-    m.at = row
+    let from = m.page
+    m.go(if m.begun { .Main } else { .Start })
+    let rows = m.rows()
+    for n in 0..rows.len() { if rows[n].does is .Open { page } { if page == from { m.at = n } } }
 }
 
 priv fn GameMenu.close(mut m: GameMenu) -> Wish {
@@ -394,9 +470,9 @@ priv fn GameMenu.close(mut m: GameMenu) -> Wish {
 pub fn GameMenu.draw(m: GameMenu, mut s: Scene) {
     s.no_camera()
     if m.open {
-        s.rect(0.0, 0.0, s.w, s.h, rgba(0x0a141c, 0.72))
+        s.rect(0.0, 0.0, s.w, s.h, rgba(0x0a141c, if m.page is .Start { 0.45 } else { 0.72 }))
         let (left, top, wide, row, size) = m.place(s.w, s.h)
-        s.text_middle(match m.page { .Main => "Paused", .Settings => "Settings", .Save => "Save game", .Load => "Load game", .Keys => "Controls" }, top - row * 1.9, size * 2.0, rgb(0xffffff))
+        s.text_middle(match m.page { .Start => m.title.clone(), .Main => "Paused", .Settings => "Settings", .Save => "Save game", .Load => "Load game", .Keys => "Controls" }, top - row * 1.9, size * 2.0, rgb(0xffffff))
         let rows = m.rows()
         for n in 0..rows.len() {
             let r = rows[n]
@@ -425,9 +501,13 @@ pub fn GameMenu.draw(m: GameMenu, mut s: Scene) {
             s.text("Keyboard and mouse", left + wide * (KEY_FROM + 0.015), top - row * 0.62, size * 0.75, rgb(0xb9c9d3))
             s.text("Gamepad", left + wide * (PAD_FROM + 0.015), top - row * 0.62, size * 0.75, rgb(0xb9c9d3))
         }
-        s.text_middle(if m.waiting { if m.on_pad { "Press the gamepad button you want    Escape leaves it as it was" } else { "Press the key or mouse button you want    Escape leaves it as it was" } } else { "Arrows or stick choose    Enter or A picks    Escape or B goes back" }, s.h - 34.0, 13.0, rgb(0xb9c9d3))
+        s.text_middle(if m.waiting { if m.on_pad { "Press the gamepad button you want    Escape leaves it as it was" } else { "Press the key or mouse button you want    Escape leaves it as it was" } } else { if m.page is .Start { "Arrows or stick choose    Enter or A picks" } else { "Arrows or stick choose    Enter or A picks    Escape or B goes back" } }, s.h - 34.0, 13.0, rgb(0xb9c9d3))
     }
-    if m.note_left > 0 {
+    if m.note_left > 0 && m.aside {
+        let k = std.num.min<f32>(m.note_left.to_f32() / 40.0, 1.0)
+        s.circle(s.w - 32.0 - text_width(m.note, 15.0), 58.0, 4.0, rgba(0x7fe9ff, k))
+        s.text(m.note, s.w - 20.0 - text_width(m.note, 15.0), 49.0, 15.0, rgba(0xffffff, k))
+    } else if m.note_left > 0 {
         let wide = text_width(m.note, 18.0) + 40.0
         s.rect((s.w - wide) * 0.5, 22.0, wide, 38.0, rgba(0x10202c, 0.85))
         s.text_middle(m.note, 30.0, 18.0, rgb(0xffffff))
