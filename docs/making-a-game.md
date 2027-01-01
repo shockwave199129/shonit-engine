@@ -222,6 +222,21 @@ A new save is written completely before it replaces the old one, which stays as 
 power cut does not cost both. While you make a game these files
 are plain text. An exported game locks them, so that players cannot change them.
 
+### A game that saves by itself
+
+For checkpoints in place of slots, make the menu like this:
+
+```blood
+let menu = render.GameMenu.new(false)
+menu.begin_with("My Game")
+```
+
+The game then opens on a page with "Continue" and "New game". Call `menu.checkpoint(place, text)` whenever the player has got
+somewhere, but not in the middle of a fight. There is only ever one saved game: "New game" asks first, throws it away and gives you
+`.Restart`. "Continue", and "Load last checkpoint" in the pause menu, give you `.Load { slot }` with the slot `render.AUTO`.
+
+While `menu.starting()`, draw your world without bars and hints. `menu.skip_start()` goes past the page at once, for tests and editors.
+
 ## Let players change the keys
 
 Write the game with its usual keys, such as `i.pressed(.Space)`. List them once, when the game starts:
