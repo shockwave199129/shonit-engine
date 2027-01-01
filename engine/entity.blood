@@ -317,6 +317,13 @@ pub fn World.to_physics(mut w: World) -> Vec<f32> {
     move out
 }
 
+/// Holds a mover up in this step and moves it at `speed`, also straight up or down, as on a ladder, in deep water or in the air. What
+/// stands in its way still stops it. Call it in each step for as long as that lasts.
+pub fn World.glide(mut w: World, id: EntityId, speed: math.Vec3) {
+    let pull = w.gravity * STEP
+    w.edit(id, { mut e => e.vel = math.Vec3.new(speed.x, speed.y + pull, speed.z) })
+}
+
 /// The second half: takes over what the physics worked out. `hits` holds 6 numbers for each hit.
 pub fn World.from_physics(mut w: World, records: Vec<f32>, hits: [f32]) {
     let movers: Vec<u64> = []

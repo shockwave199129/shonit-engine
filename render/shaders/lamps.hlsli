@@ -112,13 +112,15 @@ float3 lamp_haze_here(float3 eye, float3 dir, float far, float2 pixel) {
             float from = max(-b - wide - large, 0.0), to = min(-b + wide + large, far), lit = 0.0;
             if (to <= from || c > wide + large) continue;
             float first = atan((from + b) / c), last = atan((to + b) / c);
-            for (int s = 0; s < 12; s++) {
-                float t = tan(lerp(first, last, (s + grain) / 12.0));
+            // A small one is nearly even along the way, so fewer places tell enough.
+            int places = large < 0.4 ? 6 : 12;
+            for (int s = 0; s < places; s++) {
+                float t = tan(lerp(first, last, (s + grain) / places));
                 float3 at = eye + dir * (c * t - b), away = at - lamp_near(i, at);
                 float far2 = dot(away, away), fade = saturate(1.0 - sqrt(far2) / wide);
                 if (fade > 0.0) lit += (1.0 + t * t) * fade * fade / (far2 + 0.02) * lamp_open(i, at, -dir * 0.001);
             }
-            sum += lamps.at[i * 4 + 1].rgb * (lit * c * (last - first) / 12.0);
+            sum += lamps.at[i * 4 + 1].rgb * (lit * c * (last - first) / places);
             continue;
         }
         float k = saturate(1.0 - c / wide);

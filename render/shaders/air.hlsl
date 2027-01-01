@@ -91,10 +91,13 @@ VOut vs_main(uint id : SV_VertexID) {
             float4 l = lamps.at[i * 4];
             float3 to = lamp_near(i, p) - p;
             float far2 = dot(to, to), k = saturate(1.0 - far2 * far2 / (l.w * l.w * l.w * l.w));
-            k = k * k / (far2 + 0.25);
+            // A puff is as large as it is: a lamp beside it lights one side of it, never all of it as if it were at one place.
+            k = k * k / (far2 + 0.25 + (at.w < 0.5 ? 0.6 + large * large * 2.0 : 0.0));
             if (k > 0.001) light += lamps.at[i * 4 + 1].rgb * (k * more.y * lamp_open(i, p, normalize(to) * 0.05));
         }
     }
+    // Steam and smoke are lit by lamps but never look like one: bright light on them levels off.
+    if (at.w < 0.5 && first.w <= 0.0) light /= 1.0 + max(light.r, max(light.g, light.b)) * 0.55;
     o.clip = mul(camera, float4(world, 1.0));
     o.uv = q;
     o.color = float4(color * light, solid);

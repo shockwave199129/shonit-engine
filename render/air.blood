@@ -44,7 +44,7 @@ pub struct Air {
     pub seed: f32 = 0.0
 }
 
-pub fn Air.steam() -> Air { Air { count: 110, lit: 0.6, push: math.Vec3.new(0.0, 2.1, 0.0), spread: 0.30, rise: 0.35, drag: 1.1, seconds: 2.6, from_size: 0.04, to_size: 0.60, opacity: 0.13, color: 0xe6ecef, to_color: 0xd6dde2, swirl: 0.05 } }
+pub fn Air.steam() -> Air { Air { count: 110, lit: 0.6, push: math.Vec3.new(0.0, 2.1, 0.0), spread: 0.30, rise: 0.35, drag: 1.1, seconds: 2.6, from_size: 0.04, to_size: 0.60, opacity: 0.075, color: 0xe6ecef, to_color: 0xd6dde2, swirl: 0.05 } }
 /// Low, slow clouds over a whole floor. As large as its box.
 pub fn Air.mist() -> Air { Air { count: 46, push: math.Vec3.new(0.0, 0.02, 0.0), spread: 0.10, rise: 0.0, drag: 0.02, seconds: 9.0, from_size: 1.0, to_size: 1.9, opacity: 0.055, lit: 0.45, color: 0xb9c6cc, to_color: 0xb9c6cc, swirl: 0.10 } }
 pub fn Air.smoke() -> Air { Air { count: 110, push: math.Vec3.new(0.0, 0.85, 0.0), spread: 0.16, rise: 0.10, drag: 0.35, seconds: 5.5, from_size: 0.10, to_size: 0.90, opacity: 0.30, color: 0x2b2a2a, to_color: 0x5a5858, swirl: 0.16 } }

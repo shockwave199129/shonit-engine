@@ -170,6 +170,18 @@ of them, and takes the rest from its kind in `things.json`:
 So this turns any block into a lift: `{"kind": "block", "at": [3, 0, 3], "size": [2, 1, 2], "path":
 {"to": [3, 5, 3], "seconds": 2}}`.
 
+### Several floors, stairs and ladders
+
+A mover climbs steps of up to 0.35 metres and slopes of up to about 45 degrees by itself, so stairs are a row of solid boxes, each a little
+higher than the one before. For a ladder, for deep water or for flying, hold it up yourself:
+
+```blood
+world.glide(me, math.Vec3.new(0.0, 1.4, 0.0))   // in each step: straight up. Zero holds still
+```
+
+What stands in the way still stops it. Leave it out, and it falls and walks as before. Ways for enemies (`engine.Paths`) are worked out for one
+floor at a time.
+
 In code, `engine.World` holds the entities: `world.step()` moves them, `world.touched_by(me)` says what
 was touched, `world.edit(id, ...)` changes one, and `scene.draw_world(world)` draws them all. See
 `games/crystal/game/game.blood`. Dungeon is simple enough not to use it.

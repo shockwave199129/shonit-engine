@@ -2,6 +2,7 @@
 
 ## Next
 
+- Steam and smoke next to a lamp are lit softly and no longer look like a lamp themselves, steam is thinner, and small `panel` lamps cost less.
 - Shonit Editor checks the files of a game: Export a game, Check a game, or `editor.exe check mygame`. It names missing pictures, compressed
   models, broken animations, pictures that are too large, materials that will look wrong, and models of the wrong size or lying down
 - Wet floors, puddles, streaks on walls, and rain with splashes: `wet` in a level file, or `scene.wet` and `scene.draw_rain`. Puddles mirror the
@@ -15,6 +16,7 @@
 - Layers of sound that go on and fade into each other, for rain, rooms, and music that follows what happens: `a.layer` and `a.tune`
 - Cutscenes kept in a file: shots for the camera, things that move along keys, and events at their times. A scene can wait for the game, be
   skipped, and hand over to the player without a cut. [Making cutscenes](docs/films.md) explains them
+- Ladders, swimming and flying: `world.glide` holds somebody up and moves them in any direction, also straight up and down
 - Ghosts: `render.Figure { ghost: 1.0 }` draws a model as a figure of light
 - Mist that lies over a floor: `"air": {"what": "mist"}`
 - Menus with a style of their own that moves, a page for credits, and a second, narrow typeface: `menu.look` and `scene.sign`

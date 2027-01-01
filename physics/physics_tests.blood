@@ -192,3 +192,19 @@ test "a body that makes no sense is reported" {
         assert w.trouble.contains("number")
     }
 }
+
+test "gliding goes up at its speed, holds still, and ends under a ceiling" {
+    provide { physics.Solver } {
+        let w = earth()
+        let _ = w.spawn(thing("roof", .Solid, v(0.0, 5.0, 0.0), v(4.0, 0.5, 4.0)))
+        let me = w.spawn(thing("me", .Mover, math.Vec3.ZERO, v(0.5, 1.5, 0.5)))
+        for _ in 0..60 { w.glide(me, math.Vec3.new(0.0, 2.0, 0.0)); physics.step(mut w) }
+        assert (w.get(me).pos.y - 2.0).abs() < 0.1
+        for _ in 0..60 { w.glide(me, math.Vec3.ZERO); physics.step(mut w) }
+        assert (w.get(me).pos.y - 2.0).abs() < 0.1
+        for _ in 0..120 { w.glide(me, math.Vec3.new(0.0, 2.0, 0.0)); physics.step(mut w) }
+        assert w.get(me).pos.y < 3.6
+        for _ in 0..120 { physics.step(mut w) }
+        assert w.get(me).pos.y < 0.1 && w.get(me).grounded
+    }
+}
