@@ -10,6 +10,14 @@
 - Steam, smoke, sparks, dust, drips and fire that the graphics card works out by itself, lit by lamps: `air` in a level file
 - Water for flooded rooms, with waves, reflections, foam and rings round whoever wades: `water` in a level file
 - Cloth that hangs, swings and gives way to whoever walks through: `cloth` in a level file
+- A wide picture of the land far away behind the world: `scene.backdrop`
+- Walls and floors that show their pictures at true size, however large they are: `assets.cover`
+- Layers of sound that go on and fade into each other, for rain, rooms, and music that follows what happens: `a.layer` and `a.tune`
+- Cutscenes kept in a file: shots for the camera, things that move along keys, and events at their times. A scene can wait for the game, be
+  skipped, and hand over to the player without a cut. [Making cutscenes](docs/films.md) explains them
+- Ghosts: `render.Figure { ghost: 1.0 }` draws a model as a figure of light
+- Mist that lies over a floor: `"air": {"what": "mist"}`
+- Menus with a style of their own that moves, a page for credits, and a second, narrow typeface: `menu.look` and `scene.sign`
 - Games that save by themselves: a start page with Continue and New game, `menu.checkpoint`, and "Load last checkpoint" in the pause menu
 
 ## 0.3.0

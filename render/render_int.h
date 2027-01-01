@@ -15,6 +15,8 @@ typedef struct {
     float metal, rough, bump, cutoff;
     // How brightly it shines by itself, or 0 when it only reflects.
     float glow;
+    // How many metres of the world one copy of its pictures covers, or 0 when the mesh says where they go.
+    float metres;
     bool real, two_sided, blended;
     // `finish` also says where there is skin (red) and hair (alpha).
     bool living;

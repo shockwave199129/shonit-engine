@@ -45,6 +45,26 @@ without the hardware. `render/vendor/sdl-rays` holds the changes and how to buil
 If a game crashes while it tries the hardware for the first time, the next start leaves the hardware alone, so
 that the player can turn it off in the menu.
 
+## A picture of the land far away
+
+```blood
+let land = assets.image_file("games/mygame/land.jpg")   // when loading
+scene.backdrop = .Some(render.Backdrop { picture: land, low: -20.0, high: 60.0, bright: 1.0, turn: 0.0 })
+```
+
+A wide picture stands all round behind the world of a `real` scene, in place of the plain sky. Its left and right edges have to fit each
+other. `low` and `high` say how far down and up it reaches, in degrees from the horizon. `turn` turns it.
+
+## Walls and floors with pictures of their true size
+
+```blood
+let wall = assets.image_file("games/mygame/wall.jpg")
+assets.cover(wall, .Some(bumps), .Some(finish), 4.0)
+```
+
+One copy of the picture covers 4 metres of the world, whatever the size of the box that wears it, so a long wall and a short one look the
+same and fit each other. `bumps` and `finish` are pictures as in model files, and either can be `.None`. Use it for things that stand still.
+
 ## Evening light and lamps
 
 With `real` light, a low sun turns the light orange and paints an evening sky with clouds, the first stars
@@ -108,8 +128,8 @@ rays' light fall on it as on the wall, but mirrors do not show it. For a sign of
 {"kind": "pipe leak", "size": [0.1, 0.1, 0.1], "tilt": [0, 0, 60], "air": {"what": "steam", "amount": 1}}
 ```
 
-`what` is `steam`, `smoke`, `sparks`, `dust`, `drips` or `fire`. They come out of the thing's box towards its top, so tilting it aims them. Dust
-fills the box, and drips fall from its top to its bottom. The graphics card works out every speck, so thousands cost the processor nothing.
+`what` is `steam`, `mist`, `smoke`, `sparks`, `dust`, `drips` or `fire`. They come out of the thing's box towards its top, so tilting it aims them. Dust
+fills the box, and drips fall from its top to its bottom. `mist` lies low over the whole box. The graphics card works out every speck, so thousands cost the processor nothing.
 Lamps light them: dust shows in their beams. A lamp on a thing with fire flickers by itself. `scene.draw_world` draws all of this. In code,
 `scene.air(render.Air.steam())` takes the same with every number open to change.
 

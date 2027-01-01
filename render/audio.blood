@@ -37,7 +37,7 @@ pub fn noise(hz: f32, t: f32) -> f32 {
 pub fn fade(half: f32, t: f32) -> f32 { std.f32.exp2(0.0 - t / half) }
 
 @derive(Copy, Eq)
-priv enum Ask { Play { sound: SoundId, volume: f32, pitch: f32, pan: f32 }, Music { sound: SoundId, volume: f32 }, StopMusic, Rumble { strength: f32, seconds: f32 } }
+priv enum Ask { Play { sound: SoundId, volume: f32, pitch: f32, pan: f32 }, Music { sound: SoundId, volume: f32 }, StopMusic, Layer { layer: u32, sound: Option<SoundId>, volume: f32, pan: f32, music: bool }, Rumble { strength: f32, seconds: f32 } }
 
 /// Where a game asks for sounds. It works without speakers, so tests can check what was asked for.
 pub struct Audio {
@@ -65,6 +65,21 @@ pub fn Audio.play_as(mut a: Audio, sound: SoundId, volume: f32, pitch: f32, pan:
 /// start it over.
 pub fn Audio.music(mut a: Audio, sound: SoundId, volume: f32) { a.asks.push(.Music { sound, volume }) }
 
+/// Keeps a sound going on a layer of its own, from 1 up, such as rain on one and a humming room on another. Ask for it in every
+/// step. Another sound on the same layer fades in while the old one fades out, and `.None` lets it fade away. Layers made with
+/// `tune` follow the player's volume for music, and the others the one for sounds.
+pub fn Audio.layer(mut a: Audio, layer: u32, sound: Option<SoundId>, volume: f32, pan: f32) { a.asks.push(.Layer { layer, sound, volume, pan, music: false }) }
+
+/// The same for music.
+pub fn Audio.tune(mut a: Audio, layer: u32, sound: Option<SoundId>, volume: f32) { a.asks.push(.Layer { layer, sound, volume, pan: 0.0, music: true }) }
+
+/// The sound that was asked for on a layer since the last `clear`, and how loud.
+pub fn Audio.on_layer(a: Audio, layer: u32) -> Option<(SoundId, f32)> {
+    let out: Option<(SoundId, f32)> = .None
+    for ask in a.asks { if ask is .Layer { layer: l, sound, volume, .. } { if l == layer { out = match sound { .Some(s) => .Some((s, volume)), .None => .None } } } }
+    out
+}
+
 pub fn Audio.stop_music(mut a: Audio) { a.asks.push(.StopMusic) }
 
 /// Shakes the gamepad, if there is one that can. `strength` goes from 0 to 1.
@@ -87,6 +102,7 @@ fn Audio.send(mut a: Audio) needs { Host } {
             .Play { sound, volume, pitch, pan } => { let _ = Host.play(sound.n, volume * a.sounds, pitch, pan, 0) }
             .Music { sound, volume } => { let _ = Host.play(sound.n, volume * a.music, 1.0, 0.0, 1) }
             .StopMusic => Host.stop_music()
+            .Layer { layer, sound, volume, pan, music } => { let _ = Host.layer(layer.to_i32(), match sound { .Some(s) => s.n, .None => 0 }, volume * (if music { a.music } else { a.sounds }), pan) }
             .Rumble { strength, seconds } => { if a.rumbles { Host.rumble(strength, seconds) } }
         }
     }

@@ -91,6 +91,9 @@ static struct {
     // Where each copy of a mesh goes, and the corners of the 2D shapes.
     Stream copies, shapes, bones;
     bool vsync;
+    // The texture of the land far away, and how it lies round the world.
+    uint32_t backdrop;
+    float backdrop_look[4];
     // Every connected gamepad plays the same player.
     SDL_Gamepad *pads[8];
 } R;
@@ -269,7 +272,7 @@ static bool make_pipelines(void) {
     SDL_GPUShader *shadow_fs = load_shader(SHADER(shadow, fs_main), false, 0, 0, 0);
     SDL_GPUShader *cover_vs = load_shader(SHADER(film, vs_main), true, 0, 0, 0);
     SDL_GPUShader *film_fs = load_shader(SHADER(film, fs_main), false, 1, 1, 0);
-    SDL_GPUShader *sky_fs = load_shader(SHADER(sky, fs_main), false, 2, 0, 0);
+    SDL_GPUShader *sky_fs = load_shader(SHADER(sky, fs_main), false, 2, 1, 0);
     SDL_GPUShader *flat_vs = load_shader(SHADER(flat, vs_main), true, 1, 0, 0);
     SDL_GPUShader *flat_fs = load_shader(SHADER(flat, fs_main), false, 0, 1, 0);
 
@@ -684,6 +687,21 @@ int32_t render_finish(uint32_t texture, float metal, float rough) {
     return 1;
 }
 
+// Lays a texture over the world by itself, one copy every `metres`, whatever the size of the thing that wears it. `bumps` and
+// `finish` are textures too, or 0.
+int32_t render_cover(uint32_t texture, uint32_t bumps, uint32_t finish, float metres) {
+    if (texture == 0 || texture > R.texture_count || bumps > R.texture_count || finish > R.texture_count) return SDL_SetError("a texture that is not loaded was to cover something"), 0;
+    if (!(metres > 0.0f && metres < 10000.0f)) return SDL_SetError("a texture can only cover more than 0 metres"), 0;
+    Material *m = &R.textures[texture - 1].material;
+    m->real = true;
+    m->metal = m->rough = 1;
+    m->bumps = bumps ? R.textures[bumps - 1].image : NULL;
+    m->finish = finish ? R.textures[finish - 1].image : NULL;
+    if (!finish) m->metal = 0, m->rough = 0.8f;
+    m->metres = metres;
+    return 1;
+}
+
 // Puts this frame's bytes where the next copy pass can send them.
 static bool fill_stream(Stream *s, const void *data, uint32_t size, SDL_GPUBufferUsageFlags usage) {
     if (size == 0) return true;
@@ -789,7 +807,7 @@ static void multiply(const float *a, const float *b, float *out) {
 // How many numbers describe one model in a frame: 0 which one; 1 its motion, which is an animation, its
 // time and whether it holds at its end, the same for the one before, and how far it has changed; 8 the
 // matrix that places it; 24 the joint from which on a second motion counts, or -1; 25 that motion; 32 how
-// far to bend forwards there; 33 a tint; four spare.
+// far to bend forwards there; 33 a tint; 36 how much of a ghost it is; three spare.
 #define MODEL_FLOATS 40
 
 // Turns the models of a frame into copies, draws and bones.
@@ -810,7 +828,7 @@ static bool add_models(const float *models, size_t count) {
             F.bone_count += bones;
         } else {
             // Copies of a stiff model that follow each other are drawn together.
-            while (i + same < count && models[(i + same) * MODEL_FLOATS] == m[0]) same++;
+            while (i + same < count && models[(i + same) * MODEL_FLOATS] == m[0] && models[(i + same) * MODEL_FLOATS + 36] == m[36]) same++;
         }
         for (uint32_t p = 0; p < part_count; p++) {
             size_t first = F.copy_count;
@@ -819,9 +837,9 @@ static bool add_models(const float *models, size_t count) {
             for (size_t n = 0; n < same; n++) {
                 multiply(m + n * MODEL_FLOATS + 8, parts[p].place, to + n * COPY_FLOATS);
                 for (int k = 0; k < 3; k++) to[n * COPY_FLOATS + 16 + k] = m[n * MODEL_FLOATS + 33 + (size_t)k];
-                to[n * COPY_FLOATS + 19] = 1.0f;
+                to[n * COPY_FLOATS + 19] = m[36] > 0 ? 2.0f + m[36] : 1.0f;  // Above 2 the shader draws a ghost.
             }
-            if (!add_draw((Draw){ &R.meshes[parts[p].mesh - 1], parts[p].material, (uint32_t)first, (uint32_t)same, parts[p].bends ? start : -1, parts[p].material->blended })) return false;
+            if (!add_draw((Draw){ &R.meshes[parts[p].mesh - 1], parts[p].material, (uint32_t)first, (uint32_t)same, parts[p].bends ? start : -1, parts[p].material->blended || m[36] > 0 })) return false;
         }
         i += same;
     }
@@ -864,7 +882,7 @@ static void draw_all(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, Pass wh
                     { .texture = R.remembers ? R.sun_blurred[0] : R.white, .sampler = R.blocky },
                 };
                 SDL_BindGPUFragmentSamplers(pass, 0, t, what == HARD ? 8 : what == TRACED ? 5 : 4);
-                float numbers[12] = { m->base[0], m->base[1], m->base[2], m->base[3], m->metal, m->rough, m->bump, m->cutoff, m->real ? (bends ? 2.0f : 1.0f) : 0.0f, m->as_shown ? 1.0f : 0.0f, m->glow, m->living ? 1.0f : m->leaf ? (m->scenery ? 4.0f : 2.0f) : m->scenery ? 3.0f : 0.0f };
+                float numbers[16] = { m->base[0], m->base[1], m->base[2], m->base[3], m->metal, m->rough, m->bump, m->cutoff, m->real ? (bends ? 2.0f : 1.0f) : 0.0f, m->as_shown ? 1.0f : 0.0f, m->glow, m->living ? 1.0f : m->leaf ? (m->scenery ? 4.0f : 2.0f) : m->scenery ? 3.0f : 0.0f, m->metres };
                 SDL_PushGPUFragmentUniformData(cmd, 1, numbers, sizeof numbers);
             }
             SDL_DrawGPUIndexedPrimitives(pass, d->mesh->count, d->count, 0, 0, d->first);
@@ -1127,6 +1145,17 @@ static void draw_effects(SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass, con
     }
 }
 
+// The picture behind the next frame: a texture or 0 for none, its lowest and highest angle, how bright it is and how far it is turned.
+void render_backdrop(uint32_t texture, float low, float high, float bright, float turn) {
+    // Comparisons with something that is not a number are false.
+    bool sane = low > -91 && high < 91 && high > low + 0.01f && bright >= 0 && bright < 1000 && turn > -1e6f && turn < 1e6f;
+    R.backdrop = sane ? texture : 0;
+    R.backdrop_look[0] = low;
+    R.backdrop_look[1] = high;
+    R.backdrop_look[2] = bright;
+    R.backdrop_look[3] = turn;
+}
+
 // Draws and shows one frame.
 //
 // `settings`, SETTING_FLOATS numbers: 0 the camera matrix, column by column; 16 where the camera is; 20 the sun
@@ -1270,13 +1299,16 @@ int32_t render_frame(const float *settings, size_t settings_len, const float *co
         first.resolve_texture = NULL;
         first.cycle_resolve_texture = false;
         pass = SDL_BeginGPURenderPass(cmd, &first, 1, NULL);
-        float look[24] = { 0 };
+        float look[28] = { 0 };
         SDL_memcpy(look, ahead, 12 * sizeof(float));
         SDL_memcpy(look + 12, sun, 3 * sizeof(float));
         look[15] = film[1];
         SDL_memcpy(look + 16, sky, 4 * sizeof(float));
         SDL_memcpy(look + 20, eye, 3 * sizeof(float));
+        SDL_GPUTexture *far_away = R.backdrop && R.backdrop <= R.texture_count ? R.textures[R.backdrop - 1].image : NULL;
+        if (far_away) SDL_memcpy(look + 24, R.backdrop_look, 4 * sizeof(float));
         SDL_BindGPUGraphicsPipeline(pass, R.sky);
+        SDL_BindGPUFragmentSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){ .texture = far_away ? far_away : R.white, .sampler = R.repeating }, 1);
         SDL_PushGPUFragmentUniformData(cmd, 0, look, sizeof look);
         SDL_PushGPUFragmentUniformData(cmd, 1, settings + 48, LAMP_FLOATS * sizeof(float));
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);

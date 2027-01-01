@@ -115,8 +115,10 @@ pub fn Scene.picture(mut s: Scene, t: TextureId, x: f32, y: f32, w: f32, h: f32,
     s.flat.quad(size, t.n, PICTURE, px, py, w * z, h * z, left, 0.0, right, 1.0, tint)
 }
 
-/// The row of `FONT` for a letter, or the one for `?`.
-priv fn letter(code: u32) -> u64 {
+/// Letters of the second face stand in `FONT` with this added to their codes.
+priv const SIGNS: u32 = 0x200000
+
+priv fn row_of(code: u32) -> Option<u64> {
     let c = code.to_i32()
     let lo: u64 = 0
     let hi = FONT_COUNT
@@ -124,19 +126,35 @@ priv fn letter(code: u32) -> u64 {
         let mid = (lo + hi) / 2
         if FONT[mid * 8] < c { lo = mid + 1 } else { hi = mid }
     }
-    if lo < FONT_COUNT && FONT[lo * 8] == c { lo * 8 } else { (63 - 32) * 8 }
+    if lo < FONT_COUNT && FONT[lo * 8] == c { .Some(lo * 8) } else { .None }
+}
+
+/// Where a letter is in `FONT`, or the one for `?`. What the second face lacks comes from the first.
+priv fn letter(code: u32, sign: bool) -> u64 {
+    if sign { if row_of(code + SIGNS) is .Some(n) { return n } }
+    row_of(code) ?? (63 - 32) * 8
 }
 
 /// How wide a line of text is, in pixels.
-pub fn text_width(text: view str, size: f32) -> f32 {
+pub fn text_width(text: view str, size: f32) -> f32 { width_in(text, size, false) }
+
+/// The same for `sign`.
+pub fn sign_width(text: view str, size: f32) -> f32 { width_in(text, size, true) }
+
+priv fn width_in(text: view str, size: f32, sign: bool) -> f32 {
     let w: i32 = 0
-    for c in text.chars() { w += FONT[letter(c) + 7] }
+    for c in text.chars() { w += FONT[letter(c, sign) + 7] }
     w.to_f32() / 64.0 * size / FONT_EM
 }
 
 /// Text in window coordinates, with its top left at `(x, y)`. `\n` starts a new line. The camera does
 /// not move it.
-pub fn Scene.text(mut s: Scene, text: str, x: f32, y: f32, size: f32, color: Color) {
+pub fn Scene.text(mut s: Scene, text: str, x: f32, y: f32, size: f32, color: Color) { s.write(text, x, y, size, color, false) }
+
+/// Text in a second, narrow and technical face, for titles, signs and numbers.
+pub fn Scene.sign(mut s: Scene, text: str, x: f32, y: f32, size: f32, color: Color) { s.write(text, x, y, size, color, true) }
+
+priv fn Scene.write(mut s: Scene, text: str, x: f32, y: f32, size: f32, color: Color, sign: bool) {
     let k = size / FONT_EM
     let window = (s.w, s.h)
     let pen = x
@@ -147,7 +165,7 @@ pub fn Scene.text(mut s: Scene, text: str, x: f32, y: f32, size: f32, color: Col
             top += size * 1.3
             continue
         }
-        let g = letter(c)
+        let g = letter(c, sign)
         let (ax, ay, w, h) = (FONT[g + 1].to_f32(), FONT[g + 2].to_f32(), FONT[g + 3].to_f32(), FONT[g + 4].to_f32())
         if w > 0.0 {
             s.flat.quad(
@@ -163,4 +181,39 @@ pub fn Scene.text(mut s: Scene, text: str, x: f32, y: f32, size: f32, color: Col
 pub fn Scene.text_middle(mut s: Scene, text: str, y: f32, size: f32, color: Color) {
     let x = (s.w - text_width(text, size)) * 0.5
     s.text(text, x, y, size, color)
+}
+
+/// The same with `sign`.
+pub fn Scene.sign_middle(mut s: Scene, text: str, y: f32, size: f32, color: Color) {
+    let x = (s.w - sign_width(text, size)) * 0.5
+    s.sign(text, x, y, size, color)
+}
+
+/// A shape with straight sides and no dents, such as a slanted button. Its corners go round one way.
+pub fn Scene.shape(mut s: Scene, corners: [(f32, f32)], color: Color) {
+    if corners.len() < 3 { return }
+    for n in 1..corners.len() - 1 { s.tri(corners[0].0, corners[0].1, corners[n].0, corners[n].1, corners[n + 1].0, corners[n + 1].1, color) }
+}
+
+/// A text in capitals. Only English letters change.
+pub fn capitals(text: str) -> str {
+    let old = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    for n in 0..old.len() {
+        let b = old[n]
+        out.push(if b >= 97 && b <= 122 { b - 32 } else { b })
+    }
+    std.text.from_utf8(out) catch { Malformed { .. } => text.clone() }
+}
+
+/// A part of a ring round `(x, y)`, from one angle to another in radians, 0 being to the right and up being less.
+pub fn Scene.arc(mut s: Scene, x: f32, y: f32, r: f32, from: f32, to: f32, width: f32, color: Color) {
+    let steps = std.num.clamp<u64>(((to - from).abs() * std.num.max<f32>(r, 1.0) / 7.0).to_u64(), 6, 90)
+    for n in 0..steps {
+        let (s0, c0) = std.f32.sin_cos(from + (to - from) * n.to_f32() / steps.to_f32())
+        let (s1, c1) = std.f32.sin_cos(from + (to - from) * (n + 1).to_f32() / steps.to_f32())
+        let (i, o) = (r - width * 0.5, r + width * 0.5)
+        s.tri(x + c0 * i, y + s0 * i, x + c0 * o, y + s0 * o, x + c1 * o, y + s1 * o, color)
+        s.tri(x + c0 * i, y + s0 * i, x + c1 * o, y + s1 * o, x + c1 * i, y + s1 * i, color)
+    }
 }

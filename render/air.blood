@@ -44,7 +44,9 @@ pub struct Air {
     pub seed: f32 = 0.0
 }
 
-pub fn Air.steam() -> Air { Air { count: 110, push: math.Vec3.new(0.0, 2.1, 0.0), spread: 0.30, rise: 0.35, drag: 1.1, seconds: 2.6, from_size: 0.04, to_size: 0.60, opacity: 0.13, color: 0xe6ecef, to_color: 0xd6dde2, swirl: 0.05 } }
+pub fn Air.steam() -> Air { Air { count: 110, lit: 0.6, push: math.Vec3.new(0.0, 2.1, 0.0), spread: 0.30, rise: 0.35, drag: 1.1, seconds: 2.6, from_size: 0.04, to_size: 0.60, opacity: 0.13, color: 0xe6ecef, to_color: 0xd6dde2, swirl: 0.05 } }
+/// Low, slow clouds over a whole floor. As large as its box.
+pub fn Air.mist() -> Air { Air { count: 46, push: math.Vec3.new(0.0, 0.02, 0.0), spread: 0.10, rise: 0.0, drag: 0.02, seconds: 9.0, from_size: 1.0, to_size: 1.9, opacity: 0.055, lit: 0.45, color: 0xb9c6cc, to_color: 0xb9c6cc, swirl: 0.10 } }
 pub fn Air.smoke() -> Air { Air { count: 110, push: math.Vec3.new(0.0, 0.85, 0.0), spread: 0.16, rise: 0.10, drag: 0.35, seconds: 5.5, from_size: 0.10, to_size: 0.90, opacity: 0.30, color: 0x2b2a2a, to_color: 0x5a5858, swirl: 0.16 } }
 pub fn Air.sparks() -> Air { Air { count: 34, look: 1, push: math.Vec3.new(0.0, 0.6, 0.0), spread: 3.6, rise: -9.0, drag: 0.5, seconds: 0.9, from_size: 0.009, to_size: 0.004, stretch: 0.022, opacity: 1.0, color: 0xffd9a0, to_color: 0xff7a26, glow: 9.0, lit: 0.0, burst: 2.6, covers: false } }
 pub fn Air.dust() -> Air { Air { count: 700, look: 3, push: math.Vec3.new(0.0, -0.015, 0.0), spread: 0.05, drag: 0.02, seconds: 11.0, from_size: 0.0034, to_size: 0.0034, opacity: 0.32, color: 0xfff4e0, to_color: 0xfff4e0, lit: 1.6, ambient: 0.05, swirl: 0.06, covers: false } }
@@ -53,7 +55,7 @@ pub fn Air.fire() -> Air { Air { count: 70, look: 2, push: math.Vec3.new(0.0, 0.
 
 /// The names that a level file can use for `air`.
 pub fn Air.named(name: str) -> Option<Air> {
-    match name { "steam" => .Some(Air.steam()), "smoke" => .Some(Air.smoke()), "sparks" => .Some(Air.sparks()), "dust" => .Some(Air.dust()), "drips" => .Some(Air.drips()), "fire" => .Some(Air.fire()), _ => .None }
+    match name { "steam" => .Some(Air.steam()), "mist" => .Some(Air.mist()), "smoke" => .Some(Air.smoke()), "sparks" => .Some(Air.sparks()), "dust" => .Some(Air.dust()), "drips" => .Some(Air.drips()), "fire" => .Some(Air.fire()), _ => .None }
 }
 
 /// Adds a place that steam, sparks and so on come out of. Set the camera first: places far away are left out.

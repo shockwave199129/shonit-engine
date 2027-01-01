@@ -85,6 +85,15 @@ let song = a.sound_file("games/mygame/assets/music.ogg")  // OGG or WAV
 ```
 
 Then draw with `s.picture(hero, ...)`, and in `update` call `a.play(sound)` or `a.music(song, 0.4)`.
+
+Sounds that go on all the time have layers of their own. Ask for them in every step:
+
+```blood
+a.layer(2, .Some(rain), 0.8, 0.0)            // a number for the layer, its sound, how loud, and from which side
+a.tune(1, .Some(if fight { drums } else { calm }), 0.7)   // the same for music
+```
+
+Another sound on the same layer fades in while the old one fades out, and `.None` lets it fade away.
 Dungeon's hero and slime are small PNG files, so you can repaint them in any picture editor.
 
 ## Use 3D models
@@ -223,6 +232,14 @@ power cut does not cost both. While you make a game these files
 are plain text. An exported game locks them, so that players cannot change them.
 
 ### A game that saves by itself
+
+A menu can have a style of its own, with numbered rows, a light that glides to the picked one, your game's name as a picture, and credits:
+
+```blood
+menu.look = .Some(render.MenuLook { accent: 0xff7a1c, second: 0x5fe3f0, sign: .Some(picture), sign_shape: 2.0, version: "v0.1", credits: ["#My Game", "Made by me"] })
+```
+
+`scene.sign(text, x, y, size, color)` writes in the same narrow letters as that menu.
 
 For checkpoints in place of slots, make the menu like this:
 

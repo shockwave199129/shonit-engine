@@ -13,7 +13,7 @@ pub enum Wish { Nothing, Save { slot: u64 }, Load { slot: u64 }, Restart, Quit }
 pub const AUTO: u64 = 4
 
 @derive(Copy, Eq)
-priv enum Page { Start, Main, Settings, Save, Load, Keys }
+priv enum Page { Start, Main, Settings, Save, Load, Keys, Credits }
 
 /// What a row in the menu does.
 @derive(Copy)
@@ -30,6 +30,22 @@ priv struct Row {
     off: bool = false
 }
 
+/// How the menu looks, for a game with a style of its own: numbered rows on the left, a light that glides to the picked one, a thin
+/// frame, and the game's own sign in place of its name.
+pub struct MenuLook {
+    /// What is picked, and the thin lines, as `0xRRGGBB`.
+    pub accent: u32 = 0xff7a1c
+    pub second: u32 = 0x5fe3f0
+    /// A picture of the game's name with nothing behind it, and how many times as wide as high it is.
+    pub sign: Option<TextureId> = Option.None
+    pub sign_shape: f32 = 3.0
+    /// Lines at the bottom: on the left, and on the right such as a version.
+    pub foot: str = ""
+    pub version: str = ""
+    /// Who made it. With any lines here the menu has a page for them. A line that begins with `#` is a heading.
+    pub credits: Vec<str> = []
+}
+
 pub struct GameMenu {
     pub open: bool = false
     pub settings: Settings = Settings {}
@@ -37,6 +53,11 @@ pub struct GameMenu {
     pub saves: bool = true
     /// The game's name on its start page, for games that save by themselves. `begin_with` sets it.
     priv title: str = ""
+    /// A style of its own. Without one the menu is plain.
+    pub look: Option<MenuLook> = Option.None
+    /// Steps since this page was opened, and where the light that marks the picked row is, in rows.
+    priv shown: u64 = 0
+    priv glide: f32 = 0.0
     /// Whether the player has gone past the start page.
     priv begun: bool = true
     /// For 2D games: leaves out the settings that only change 3D.
@@ -92,6 +113,9 @@ pub fn GameMenu.skip_start(mut m: GameMenu) {
 /// Whether the start page is still there, or a page that was opened from it. Nothing of the game has to be shown then but its
 /// world.
 pub fn GameMenu.starting(m: GameMenu) -> bool { m.open && !m.begun }
+
+/// Whether the start page itself is there, for a game that draws something of its own beside it.
+pub fn GameMenu.on_start_page(m: GameMenu) -> bool { m.open && m.page is .Start }
 
 /// Keeps the game as the last checkpoint. `place` and `game` are as in `save`. The checkpoint before it stays as a spare.
 pub fn GameMenu.checkpoint(mut m: GameMenu, place: str, game: str) needs { Host } {
@@ -160,9 +184,11 @@ priv fn GameMenu.rows(m: GameMenu) -> Vec<Row> {
             if m.slots[AUTO].len() > 0 { rows.push(Row { label: "Continue", value: m.slots[AUTO].clone(), does: .Continue }) }
             rows.push(Row { label: "New game", does: .Fresh })
             rows.push(Row { label: "Settings", does: .Open { page: .Settings } })
+            if m.credits().len() > 0 { rows.push(Row { label: "Credits", does: .Open { page: .Credits } }) }
             rows.push(Row { label: "Quit", does: .Quit })
             move rows
         }
+        .Credits => [Row { label: "Back", does: .Back }]
         .Main => {
             let rows: Vec<Row> = [Row { label: "Resume", does: .Resume }]
             if m.title.len() > 0 {
@@ -266,9 +292,19 @@ priv fn GameMenu.flip(mut m: GameMenu, n: u64, back: bool) {
     }
 }
 
+priv fn GameMenu.credits(m: GameMenu) -> Vec<str> { match m.look { .Some(l) => l.credits.clone(), .None => [] } }
+
+/// Whether the rows stand on the left in big letters.
+priv fn GameMenu.grand(m: GameMenu) -> bool { m.look is .Some(_) && (m.page is .Start || m.page is .Main || m.page is .Credits) }
+
 /// Where the rows are, from the window size: left, top, width, height of a row, and the text size.
 priv fn GameMenu.place(m: GameMenu, w: f32, h: f32) -> (f32, f32, f32, f32, f32) {
     let count = m.rows().len().to_f32()
+    if m.grand() {
+        let row = h * 0.083
+        // The credits need the room above for themselves.
+        return (h * 0.098, if m.page is .Credits { h * 0.90 - row } else { h * 0.47 }, h * 0.55, row, row * 0.34)
+    }
     let row = std.num.min<f32>(std.num.max<f32>(h / 720.0, 0.7) * 38.0, h * 0.72 / count)
     let wide = std.num.min<f32>(row * 16.0, w * 0.92)
     ((w - wide) * 0.5, h * 0.55 - row * count * 0.5, wide, row, row * 0.5)
@@ -285,6 +321,8 @@ priv const PAD_FROM: f32 = 0.71
 priv fn GameMenu.go(mut m: GameMenu, page: Page) {
     m.page = page
     m.at = 0
+    m.shown = 0
+    m.glide = 0.0
     m.sliding = false
     m.waiting = false
     m.asked = .None
@@ -311,6 +349,8 @@ priv fn GameMenu.wait_for_key(mut m: GameMenu, i: engine.Input) needs { Host } {
 /// Takes the player's input. Returns what the game has to do.
 pub fn GameMenu.update(mut m: GameMenu, i: engine.Input) -> Wish needs { Host } {
     if m.note_left > 0 { m.note_left -= 1 }
+    m.shown += 1
+    m.glide += (m.at.to_f32() - m.glide) * 0.28
     m.hardware = ray_hardware()
     if m.open && m.waiting {
         m.wait_for_key(i)
@@ -469,16 +509,19 @@ priv fn GameMenu.close(mut m: GameMenu) -> Wish {
 /// Draws the menu if it is open, and any note. Call it last.
 pub fn GameMenu.draw(m: GameMenu, mut s: Scene) {
     s.no_camera()
-    if m.open {
+    if m.open && m.grand() { m.draw_grand(mut s) } else if m.open {
+        let accent: u32 = match m.look { .Some(l) => l.accent, .None => 0x2f7fb8 }
+        if m.look is .Some(_) { m.draw_frame(mut s) }
         s.rect(0.0, 0.0, s.w, s.h, rgba(0x0a141c, if m.page is .Start { 0.45 } else { 0.72 }))
         let (left, top, wide, row, size) = m.place(s.w, s.h)
-        s.text_middle(match m.page { .Start => m.title.clone(), .Main => "Paused", .Settings => "Settings", .Save => "Save game", .Load => "Load game", .Keys => "Controls" }, top - row * 1.9, size * 2.0, rgb(0xffffff))
+        let name = match m.page { .Start => m.title.clone(), .Main => "Paused", .Settings => "Settings", .Save => "Save game", .Load => "Load game", .Keys => "Controls", .Credits => "Credits" }
+        if m.look is .Some(_) { s.sign_middle(name, top - row * 2.1, size * 2.5, rgb(0xffffff)) } else { s.text_middle(name, top - row * 1.9, size * 2.0, rgb(0xffffff)) }
         let rows = m.rows()
         for n in 0..rows.len() {
             let r = rows[n]
             let y = top + row * n.to_f32()
             let here = n == m.at
-            if here { s.rect(left, y + 1.0, wide, row - 2.0, rgba(0x2f7fb8, 0.9)) }
+            if here { s.rect(left, y + 1.0, wide, row - 2.0, rgba(accent, if m.look is .Some(_) { 0.55 } else { 0.9 })) }
             let ink = if r.off { rgb(0x6d7c86) } else { rgb(0xf1f6f9) }
             let line = y + (row - size * 1.2) * 0.5
             s.text(r.label, left + row * 0.45, line, size, ink)
@@ -512,4 +555,97 @@ pub fn GameMenu.draw(m: GameMenu, mut s: Scene) {
         s.rect((s.w - wide) * 0.5, 22.0, wide, 38.0, rgba(0x10202c, 0.85))
         s.text_middle(m.note, 30.0, 18.0, rgb(0xffffff))
     }
+}
+
+/// A thin frame round the window with strong corners, and a light that runs along it.
+priv fn GameMenu.draw_frame(m: GameMenu, mut s: Scene) {
+    let .Some(l) = m.look else { return }
+    let k = s.h / 900.0
+    let e = 18.0 * k
+    let (x1, y1) = (s.w - e, s.h - e)
+    for (a, b, c, d) in [(e, e, x1 - e, 0.0f32), (e, y1, x1 - e, 0.0), (e, e, 0.0, y1 - e), (x1, e, 0.0, y1 - e)] { s.line(a, b, a + c, b + d, 1.4 * k, rgba(l.second, 0.55)) }
+    for (x, y, dx, dy) in [(e, e, 1.0f32, 1.0f32), (x1, e, -1.0, 1.0), (e, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)] {
+        s.line(x, y, x + dx * 38.0 * k, y, 3.2 * k, rgb(l.second))
+        s.line(x, y, x, y + dy * 38.0 * k, 3.2 * k, rgb(l.second))
+    }
+    let t = (m.shown % 600).to_f32() / 600.0
+    for n in 0..10u64 {
+        let at = e + (x1 - e) * t - n.to_f32() * 9.0 * k
+        if at > e && at < x1 { s.line(at, e, at - 9.0 * k, e, 2.6 * k, rgba(0xffffff, 0.8 * (1.0 - n.to_f32() / 10.0))) }
+    }
+}
+
+/// The start page, the pause page and the credits in the game's own style.
+priv fn GameMenu.draw_grand(m: GameMenu, mut s: Scene) {
+    let .Some(l) = m.look else { return }
+    let (left, top, wide, row, size) = m.place(s.w, s.h)
+    // Darker where the words stand, so that the world stays to be seen.
+    let deep = s.w * (if m.page is .Credits { 0.9 } else { 0.55 })
+    let (from, each) = (0.0f32, std.f32.ceil(deep / 64.0))
+    while from < deep {
+        s.rect(from, 0.0, each, s.h, rgba(0x03070b, 0.8 * (1.0 - from / deep)))
+        from += each
+    }
+    if !(m.page is .Start) { s.rect(0.0, 0.0, s.w, s.h, rgba(0x03070b, 0.35)) }
+    m.draw_frame(mut s)
+    let (one, two) = (rgb(l.accent), rgb(l.second))
+    if m.page is .Credits {
+        let y = s.h * 0.09
+        for line in l.credits {
+            if line.starts_with("#") {
+                s.sign(line[1..line.len()].trim(), left, y + size * 0.3, size * 1.1, one)
+                y += size * 1.75
+            } else {
+                s.text(line, left, y, size * 0.66, rgb(0xd5dfe4))
+                y += size * 1.0
+            }
+        }
+    } else {
+        match l.sign {
+            .Some(t) => {
+                let high = s.h * 0.21
+                s.picture(t, left, s.h * 0.13, high * l.sign_shape, high, false, rgb(0xffffff))
+            }
+            .None => s.sign(m.title, left, s.h * 0.17, size * 3.4, rgb(0xffffff))
+        }
+        if m.page is .Main { s.sign("PAUSED", left, top - row * 0.55, size * 1.1, two) }
+    }
+    let rows = m.rows()
+    let breath = 0.5 + 0.5 * std.f32.sin(m.shown.to_f32() * 0.07)
+    // The light comes first, so that the words stand on it.
+    let h = row * 0.78
+    let y = top + row * m.glide
+    for g in 1..6u64 {
+        let w = g.to_f32() * row * 0.06
+        s.rect(left - w, y - w, wide + w * 2.0, h + w * 2.0, rgba(l.accent, 0.035 + 0.035 * breath))
+    }
+    s.shape([(left, y), (left + wide - h * 0.16, y), (left + wide, y + h * 0.16), (left + wide, y + h), (left + h * 0.16, y + h), (left, y + h * 0.84)], rgba(l.accent, 0.94))
+    for n in 0..rows.len() {
+        let r = rows[n]
+        let here = n == m.at
+        // One after the other they come in from the left.
+        let come = std.num.clamp<f32>((m.shown.to_f32() - n.to_f32() * 4.0) / 16.0, 0.0, 1.0)
+        let come = 1.0 - (1.0 - come) * (1.0 - come)
+        let (x, y) = (left - (1.0 - come) * row * 0.8, top + row * n.to_f32())
+        let ink = if r.off { rgba(0x6d7c86, come) } else if here { rgba(0xffffff, come) } else { rgba(0xdbe4e8, come) }
+        let mid = y + h * 0.5
+        if here {
+            let push = breath * row * 0.05
+            s.tri(x + row * 0.20, mid - row * 0.14, x + row * 0.20, mid + row * 0.14, x + row * 0.38, mid, rgba(0xffe3c8, come))
+            for k in 0..2u64 {
+                let at = x + wide - row * 0.62 + k.to_f32() * row * 0.18 + push
+                s.line(at, mid - row * 0.10, at + row * 0.10, mid, row * 0.035, rgba(0xffe3c8, come))
+                s.line(at + row * 0.10, mid, at, mid + row * 0.10, row * 0.035, rgba(0xffe3c8, come))
+            }
+        } else {
+            s.sign("0${n + 1}", x + row * 0.28, mid - size * 0.44, size * 0.72, rgba(l.second, come))
+            s.line(x + row * 0.2, y + h + row * 0.06, x + wide - row * 0.15, y + h + row * 0.06, 1.2, rgba(0xb8dbe6, 0.55 * come))
+        }
+        s.sign(capitals(r.label), x + row * 0.78, mid - size * 0.66, size * 1.1, ink)
+        if r.value.len() > 0 { s.text(r.value, x + wide - row * (if here { 0.8 } else { 0.2 }) - text_width(r.value, size * 0.5), mid - size * 0.30, size * 0.5, rgba(if here { 0xfff0e2 } else { 0xa9bcc8 }, come)) }
+    }
+    let (low, small) = (s.h * 0.945, s.h * 0.016)
+    s.sign(l.foot, left, low - small * 1.2, small * 1.25, rgba(0xb9c9d3, 0.85))
+    s.sign(l.version, s.w - left - sign_width(l.version, small * 1.25), low - small * 1.2, small * 1.25, rgba(0xb9c9d3, 0.85))
+    s.sign_middle(if m.page is .Start { "↑ ↓   NAVIGATE        ENTER   SELECT" } else { "↑ ↓   NAVIGATE        ENTER   SELECT        ESC   BACK" }, low, small * 1.15, rgba(0xe3ebef, 0.9))
 }

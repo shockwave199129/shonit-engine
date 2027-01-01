@@ -18,6 +18,7 @@
 | `editor/panels.blood` | what the editor shows, its handles, buttons and keys |
 | `render/render.blood` | the window and game loop, 3D camera, sunlight, fog, see-through things |
 | `render/flat.blood` | 2D: camera, rectangles, circles, lines, pictures, text |
+| `engine/film.blood` | cutscenes: shots, keys and events |
 | `render/audio.blood` | sounds, music, and making sounds in code |
 | `render/shapes.blood` | building boxes, tubes, balls, floors, `.obj` models, pixel art and textures |
 | `render/particles.blood` | sparks, dust, smoke and fire |
@@ -41,7 +42,7 @@
 | `render/shaders/air.hlsl`, `render/shaders/water.hlsl` | specks worked out on the graphics card, and the surface of water |
 | `render/shaders/bounce.hlsl` | light that bounces, and taking the grain out of it |
 | `render/shaders` | the GPU programs; run `build.sh` after changing one (needs Microsoft's `dxc` and SDL's `shadercross`) |
-| `render/font` | the font (Inter) and `bake.py`, which turns it into the letter atlas |
+| `render/font` | the fonts (Inter, and Saira Condensed for signs) and `bake.py` and `bake_signs.py`, which turn them into the letter atlas |
 | `engine/minds.blood` | behaviour trees |
 | `engine/foresee.blood` | looking ahead: Monte Carlo tree search |
 | `physics/physics.blood` | physics for entities |

@@ -13,7 +13,10 @@ cbuffer Settings : register(b0, space3) {
     float4 sun;  // w: its strength
     float4 sky;
     float4 eye;
+    float4 backdrop;  // the lowest and highest angle that the picture shows, how bright it is or 0 for none, and how far it is turned
 };
+Texture2D picture : register(t0, space2);
+SamplerState around : register(s0, space2);
 cbuffer Lights : register(b1, space3) { Lamps lamps; };
 
 float speck(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
@@ -90,6 +93,15 @@ float4 fs_main(VOut i) : SV_Target0 {
     float3 dir = normalize(ahead.xyz + right.xyz * i.at.x + up.xyz * i.at.y);
     float3 c = sky_light(dir, to_linear(sky.rgb), sun.w * saturate(sun.y), 0.0);
     if (low_sun(sun.y) > 0.0 && dir.y > -0.05) c = evening_sky(c, dir);
+    if (backdrop.z > 0.0) {
+        float u = (atan2(dir.x, -dir.z) + backdrop.w) / 6.2831853, v = (backdrop.y - asin(clamp(dir.y, -1.0, 1.0))) / (backdrop.y - backdrop.x);
+        // Right overhead and below, its edge goes over into one colour.
+        float3 land = to_linear(picture.SampleLevel(around, float2(u, clamp(v, 0.002, 0.998)), 0).rgb);
+        float3 even = to_linear(picture.SampleLevel(around, float2(0.5, v < 0.5 ? 0.01 : 0.99), 7).rgb);
+        land = lerp(land, even, smoothstep(0.0, 0.5, max(-v, v - 1.0)));
+        c = land * backdrop.z + lamp_haze(lamps, eye.xyz, dir, 300.0);
+        return float4(c, 1.0);
+    }
     float near = saturate(dot(dir, sun.xyz));
     c += sun_color(sun.y) * (pow(near, 64.0) * 0.25 + smoothstep(0.9994, 0.9997, near) * 20.0);
     c += lamp_haze(lamps, eye.xyz, dir, 300.0);

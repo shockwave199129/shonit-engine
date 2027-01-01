@@ -18,11 +18,14 @@ pub extern service Host {
     fn check_model(path: [u8], mut out: [u8]) -> i32 = "render_check_model"
     fn clip(model: u32, name: [u8]) -> i32 = "render_clip"
     fn finish(texture: u32, metal: f32, rough: f32) -> i32 = "render_finish"
+    fn cover(texture: u32, bumps: u32, finish: u32, metres: f32) -> i32 = "render_cover"
     fn joint(model: u32, name: [u8]) -> i32 = "render_joint"
     fn sound(samples: [f32]) -> u32 = "render_sound"
     fn sound_file(path: [u8]) -> u32 = "render_sound_file"
     fn audio_open() -> i32 = "render_audio_open"
     fn play(sound: u32, volume: f32, pitch: f32, pan: f32, kind: i32) -> i32 = "render_play"
+    fn layer(layer: i32, sound: u32, volume: f32, pan: f32) -> i32 = "render_layer"
+    fn backdrop(texture: u32, low: f32, high: f32, bright: f32, turn: f32) = "render_backdrop"
     fn rumble(strength: f32, seconds: f32) = "render_rumble"
     fn stop_music() = "render_stop_music"
     fn volume(volume: f32) = "render_volume"
@@ -78,7 +81,7 @@ priv enum Noise { Made { sound: SoundData }, File { path: str } }
 
 /// What a game wants loaded before it starts. File paths are looked up beside the program first, then
 /// in the current folder. A missing or damaged file stops the game with a message that names it.
-pub struct Assets { priv meshes: Vec<MeshData> = [], priv pictures: Vec<Picture> = [], priv finishes: Vec<(u32, f32, f32)> = [], priv glows: Vec<(u32, f32)> = [], priv models: Vec<(str, f32)> = [], priv sounds: Vec<Noise> = [], priv texts: Vec<str> = [], priv ways: Vec<(u32, i32)> = [], priv softs: Vec<(u32, i32)> = [] }
+pub struct Assets { priv meshes: Vec<MeshData> = [], priv pictures: Vec<Picture> = [], priv finishes: Vec<(u32, f32, f32)> = [], priv glows: Vec<(u32, f32)> = [], priv covers: Vec<(u32, u32, u32, f32)> = [], priv models: Vec<(str, f32)> = [], priv sounds: Vec<Noise> = [], priv texts: Vec<str> = [], priv ways: Vec<(u32, i32)> = [], priv softs: Vec<(u32, i32)> = [] }
 
 pub fn Assets.new() -> Assets { Assets {} }
 
@@ -119,6 +122,13 @@ pub fn Assets.model_file(mut a: Assets, path: str, height: f32) -> ModelId {
 /// Makes everything drawn with a texture look like a real material. `metal` and `rough` go from 0 to 1:
 /// a mirror is 1 and 0, polished gold 1 and 0.2, plastic 0 and 0.4, chalk 0 and 1.
 pub fn Assets.finish(mut a: Assets, t: TextureId, metal: f32, rough: f32) { a.finishes.push((t.n, metal, rough)) }
+
+/// Lays a picture over walls, floors and ceilings by itself: one copy covers `metres` of the world, whatever the size of the box that
+/// wears it. `bumps` says how it bends and `finish` how rough (green) and metallic (blue) it is, both as in model files. Only for
+/// things that stand still, because the picture stays where it is in the world.
+pub fn Assets.cover(mut a: Assets, t: TextureId, bumps: Option<TextureId>, finish: Option<TextureId>, metres: f32) {
+    a.covers.push((t.n, match bumps { .Some(b) => b.n, .None => 0 }, match finish { .Some(f) => f.n, .None => 0 }, metres))
+}
 
 /// What there is to say about a model or picture file, without loading it. Each line begins with "!" for what is wrong, "?" for
 /// what is worth a look, and "-" for facts such as its size.
@@ -161,6 +171,8 @@ pub struct Figure {
     /// How far that part bends forwards, in radians, such as to aim down.
     pub lean: f32 = 0.0
     pub tint: u32 = 0xffffff
+    /// Above 0 it is a ghost of light in the colour of `tint`, seen through and brightest at its edges. 1 is its full strength.
+    pub ghost: f32 = 0.0
 }
 
 /// A lamp in a `real` scene, for `Scene.light`.
@@ -238,6 +250,8 @@ pub struct Scene {
     pub real: bool = false
     /// With `real`, how much light comes from the sky all round, from 0 to 1. Indoors it is much less.
     pub sky_power: f32 = 1.0
+    /// A wide picture all round behind the world of a `real` scene, in place of a plain sky. Its left and right edges have to fit.
+    pub backdrop: Option<Backdrop> = Option.None
     /// Whether lamps throw shadows. Players can turn it off with the other shadows.
     pub lamp_shadows: bool = true
     /// With `real`, how strong the sun is and how much light the camera lets in.
@@ -403,6 +417,7 @@ pub fn open(title: str, w: i32, h: i32, hidden: bool, a: Assets) needs { Host } 
     for (t, metal, rough) in a.finishes { if ok && Host.finish(t, metal, rough) == 0 { ok = false } }
     for (m, corners) in a.softs { if ok && Host.soft(m, corners) == 0 { ok = false } }
     for (t, how) in a.ways { if ok && Host.drawn_as(t, how) == 0 { ok = false } }
+    for (t, bumps, finish, metres) in a.covers { if ok && Host.cover(t, bumps, finish, metres) == 0 { ok = false } }
     for (t, strength) in a.glows { if ok && Host.glow(t, strength) == 0 { ok = false } }
     for (path, height) in a.models { if ok && Host.model_file(std.bytes.of_str(path).view_of(), height) == 0 { ok = false } }
     for s in a.sounds {
@@ -503,9 +518,21 @@ priv fn Scene.models(s: Scene) -> Vec<f32> needs { Host } fails { Failed } {
         out.push(from)
         put_motion(mut out, m.model.n, if m.arms is .Some(_) { m.arms.clone() } else { m.motion.clone() })?
         let c = rgb(m.tint)
-        for v in [m.lean, c.r, c.g, c.b, 0.0f32, 0.0, 0.0, 0.0] { out.push(v) }
+        for v in [m.lean, c.r, c.g, c.b, std.num.clamp<f32>(m.ghost, 0.0, 1.0), 0.0, 0.0, 0.0] { out.push(v) }
     }
     move out
+}
+
+/// A picture of the land far away and the sky over it.
+@derive(Copy)
+pub struct Backdrop {
+    pub picture: TextureId
+    /// How far down and up it reaches, in degrees from the horizon.
+    pub low: f32 = -20.0
+    pub high: f32 = 60.0
+    /// How bright it is, 1 being as in the file, and how far it is turned, in degrees.
+    pub bright: f32 = 1.0
+    pub turn: f32 = 0.0
 }
 
 /// Draws one frame.
@@ -530,6 +557,10 @@ pub fn show(s: Scene) needs { Host } fails { Failed } {
     s.put_wets(mut settings)
     let effects: Vec<f32> = []
     s.put_effects(mut effects)
+    match s.backdrop {
+        .Some(b) => Host.backdrop(b.picture.n, b.low * 0.017453292, b.high * 0.017453292, b.bright, b.turn * 0.017453292)
+        .None => Host.backdrop(0, 0.0, 0.0, 0.0, 0.0)
+    }
     for (m, corners) in s.shaped { if Host.reshape(m, corners.view_of()) == 0 { fail fail_now() } }
     let b = s.batched()
     let models = s.models()?

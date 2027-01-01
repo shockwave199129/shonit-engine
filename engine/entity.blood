@@ -514,7 +514,7 @@ priv fn entity_of(t: Thing, base: Thing, who: str, mesh: |str| -> u32, texture: 
     if wet is .Some(w) { if !(w.amount >= 0.0 && w.amount <= 1.0 && w.rain >= 0.0 && w.rain <= 1.0) { fail BadLevel { why: "$who \"wet\" needs an \"amount\" and a \"rain\" from 0 to 1." } } }
     let air = if t.air is .Some(_) { t.air.clone() } else { base.air.clone() }
     if air is .Some(a) {
-        if !(a.what == "steam" || a.what == "smoke" || a.what == "sparks" || a.what == "dust" || a.what == "drips" || a.what == "fire") { fail BadLevel { why: "$who \"air\" is \"steam\", \"smoke\", \"sparks\", \"dust\", \"drips\" or \"fire\", not \"${a.what}\"." } }
+        if !(a.what == "steam" || a.what == "mist" || a.what == "smoke" || a.what == "sparks" || a.what == "dust" || a.what == "drips" || a.what == "fire") { fail BadLevel { why: "$who \"air\" is \"steam\", \"mist\", \"smoke\", \"sparks\", \"dust\", \"drips\" or \"fire\", not \"${a.what}\"." } }
         if !(a.amount >= 0.0 && a.amount <= 20.0) { fail BadLevel { why: "$who the \"amount\" of \"air\" goes from 0 to 20." } }
         if a.color.len() > 0 && color_number(a.color) is .None { fail BadLevel { why: "$who \"${a.color}\" is not a colour like \"#6be7ff\"." } }
     }

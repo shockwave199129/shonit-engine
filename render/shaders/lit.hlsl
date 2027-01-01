@@ -103,6 +103,7 @@ cbuffer Material : register(b1, space3) {
     float4 kind;  // x: 0 simple, 1 real, 2 real and moved by bones; y: 1 when a real one's colours are as on screen; z: above 0 for things
                   // that shine by themselves; w: 1 when the surface picture also holds skin (red) and hair (alpha), 2 for
                   // leaves, which the sun shines through; 3 for hills and the like, 4 for both
+    float4 lay;   // x: above 0, one copy of the pictures covers that many metres of the world
 };
 
 cbuffer Lights : register(b2, space3) { Lamps lamps; };
@@ -198,6 +199,14 @@ void find_bounce(float3 world, float3 n, float2 pixel) {
     light_here = sum / max(total, 1e-6) * 1.25;
 }
 #endif
+
+// Where the pictures go: as the mesh says, or over the world from the side that it faces.
+float2 picture_at(float2 uv, float3 world, float3 n) {
+    if (lay.x <= 0.0) return uv;
+    float3 a = abs(n);
+    float2 p = a.y > a.x && a.y > a.z ? float2(world.x, world.z) : a.x > a.z ? float2(n.x > 0.0 ? -world.z : world.z, -world.y) : float2(n.z > 0.0 ? world.x : -world.x, -world.y);
+    return p / lay.x;
+}
 
 // Tilts the surface by a bump picture, without needing extra data in the mesh.
 float3 bump(float3 n, float3 world, float2 uv) {
@@ -333,6 +342,17 @@ float4 fs_main(VOut i, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
     float3 n = normalize(i.normal);
     if (!front) n = -n;
+    if (i.tint.a > 2.0) {
+        // A ghost: light at its edges, in thin lines that wander up.
+        float3 to_eye = normalize(from.xyz - i.world);
+        float rim = pow(1.0 - abs(dot(n, to_eye)), 1.6), part = i.tint.a - 2.0, when = lamps.wet[0].y;
+        float lines = 0.72 + 0.28 * sin(i.world.y * 130.0 - when * 5.0), wave = 0.82 + 0.18 * sin(i.world.y * 5.0 + when * 2.3);
+        float3 detail = to_linear(picture.Sample(picture_how, i.uv).rgb);
+        float seen = saturate((0.16 + 0.95 * rim + 0.35 * dot(detail, 0.333)) * lines * wave) * part;
+        float3 own = (from.w > 0.5 ? to_linear(i.tint.rgb) : i.tint.rgb) * (1.3 + 2.2 * rim);
+        return float4(own, seen);
+    }
+    i.uv = picture_at(i.uv, i.world, n);
     float4 c = picture.Sample(picture_how, i.uv) * i.tint * base;
     if (c.a < nums.w) discard;
     if (kind.z > 0.0) return float4(from.w > 0.5 ? to_linear(c.rgb) * kind.z : c.rgb, c.a);

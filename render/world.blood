@@ -87,6 +87,10 @@ priv fn breath(a: Air, look: engine.AirLook, e: engine.Entity) -> Air {
     } else if look.what == "dust" {
         // As thick in a large room as in a small one.
         a.count = std.num.clamp<u64>((e.size.x * e.size.y * e.size.z * 14.0).to_u64(), 60, 9000)
+    } else if look.what == "mist" {
+        // The same over a large floor as over a small one.
+        a.count = std.num.clamp<u64>((e.size.x * e.size.z * 0.28).to_u64(), 5, 400)
+        a.floor = e.pos.y - 0.4
     } else {
         a.push = q.mul_vec3(math.Vec3.new(0.0, speed, 0.0))
         a.size.y = std.num.min<f32>(e.size.y, 0.1)

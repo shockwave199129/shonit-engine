@@ -129,7 +129,7 @@ Good places to start: trying it on AMD and Intel graphics cards, or on Linux wit
 Shonit Engine and its example games are under the [MIT licence](LICENSE), apart from the parts named here.
 
 SDL3 (zlib licence, with our changes), stb's picture and OGG readers (public domain) and cgltf (MIT) are in `render/vendor`.
-Box3D (MIT) is in `physics/vendor`. The font Inter is under the SIL Open Font License, in `render/font/OFL.txt`.
+Box3D (MIT) is in `physics/vendor`. The fonts Inter and Saira Condensed are under the SIL Open Font License, in `render/font/OFL.txt` and `render/font/OFL-Saira.txt`.
 
 **Three models were made by other people** and keep their own licences: the shrine maiden and the arrow (CC BY 4.0, so keep
 [their credits](games/archer/models/CREDITS.md) when you share the game) and [the robot](games/showroom/models/CREDITS.md) (CC0).

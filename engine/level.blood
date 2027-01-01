@@ -83,7 +83,7 @@ pub struct Wetness {
 /// Lets something come out of the box of a thing for as long as it is there, towards its top.
 @derive(std.Json)
 pub struct AirLook {
-    /// "steam", "smoke", "sparks", "dust", "drips" or "fire".
+    /// "steam", "mist", "smoke", "sparks", "dust", "drips" or "fire".
     pub what: str = "steam"
     /// How much of it, from 0. 1 is usual.
     pub amount: f32 = 1.0

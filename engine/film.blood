@@ -1,0 +1,227 @@
+/// Cutscenes: a camera with shots, things that move along keys, and events at their times. A file holds any number of them.
+///
+/// A film knows nothing about the game. It says where the camera and each track are at a moment, and which events are due, and the
+/// game draws its world and does what the events say. So a scene plays inside the running game, and can end where the game goes on.
+namespace engine
+
+/// What the camera does for a while. Places are [x, y, z]. Without `to` and `look_to` it stands still.
+@derive(std.Json)
+pub struct Shot {
+    pub seconds: f32
+    pub from: Vec<f32> = []
+    pub to: Vec<f32> = []
+    pub look: Vec<f32> = []
+    pub look_to: Vec<f32> = []
+    /// The width of view in degrees, or 0 for the game's own.
+    pub view: f32 = 0.0
+    pub view_to: f32 = 0.0
+    /// How much it trembles, in metres.
+    pub shake: f32 = 0.0
+    /// Ends the shot only when the game says that this is true. Until then it stays at its end.
+    pub until: str = ""
+    /// Goes over to the game's own camera, so that the player takes over without a cut.
+    pub home: bool = false
+    /// Moves evenly, without easing in and out.
+    pub even: bool = false
+}
+
+/// Where something is at a moment, or how strong. Parts that are left out stay as in the key before.
+@derive(std.Json)
+pub struct FilmKey {
+    pub t: f32
+    pub at: Vec<f32> = []
+    /// Degrees.
+    pub turn: Option<f32> = Option.None
+    pub value: Option<f32> = Option.None
+    /// The animation from here on.
+    pub clip: str = ""
+    /// Jumps here in place of going.
+    pub cut: bool = false
+}
+
+@derive(std.Json)
+pub struct Track { pub name: str, pub keys: Vec<FilmKey> }
+
+/// Something that happens at a time, in words that the game understands.
+@derive(std.Json)
+pub struct Cue { pub t: f32, pub does: str, pub cond: str = "" }
+
+@derive(std.Json)
+pub struct Film {
+    pub name: str
+    pub shots: Vec<Shot>
+    pub tracks: Vec<Track> = []
+    pub cues: Vec<Cue> = []
+    /// Words for the game about the whole film, such as its music.
+    pub mood: str = ""
+    /// The film that follows, or nothing.
+    pub next: str = ""
+}
+
+@derive(std.Json)
+struct Films { films: Vec<Film> }
+
+pub struct BadFilm { pub why: str }
+
+pub fn read_films(text: str) -> Vec<Film> fails { BadFilm } {
+    let read = std.json.decode<Films>(text) catch { std.json.Bad { at, expected, field, .. } => fail BadFilm { why: "At $at: $expected is missing${match field { .Some(f) => ", for \"$f\"", .None => "" }}" } }
+    for f in read.films {
+        if f.shots.len() == 0 { fail BadFilm { why: "\"${f.name}\" has no shots" } }
+        for n in 0..f.shots.len() {
+            let s = f.shots[n].clone()
+            if !(s.seconds > 0.0) { fail BadFilm { why: "Shot ${n + 1} of \"${f.name}\" has to last longer than 0 seconds" } }
+            for p in [s.from.clone(), s.to.clone(), s.look.clone(), s.look_to.clone()] { if p.len() != 0 && p.len() != 3 { fail BadFilm { why: "Shot ${n + 1} of \"${f.name}\" has a place without exactly 3 numbers" } } }
+            if (s.from.len() == 0 || s.look.len() == 0) && !s.home { fail BadFilm { why: "Shot ${n + 1} of \"${f.name}\" needs \"from\" and \"look\"" } }
+        }
+        for t in f.tracks {
+            let last = -1.0f32
+            if t.keys.len() == 0 { fail BadFilm { why: "The track \"${t.name}\" of \"${f.name}\" has no keys" } }
+            for k in t.keys {
+                if k.t <= last { fail BadFilm { why: "The keys of \"${t.name}\" in \"${f.name}\" have to go forwards in time, and the one at ${k.t} does not" } }
+                if k.at.len() != 0 && k.at.len() != 3 { fail BadFilm { why: "A key of \"${t.name}\" in \"${f.name}\" has a place without exactly 3 numbers" } }
+                last = k.t
+            }
+        }
+        if f.next.len() > 0 {
+            let found = false
+            for o in read.films { if o.name == f.next { found = true } }
+            if !found { fail BadFilm { why: "\"${f.name}\" goes on with \"${f.next}\", and there is no such film" } }
+        }
+    }
+    read.films.clone()
+}
+
+/// A film that plays.
+pub struct Playing {
+    pub film: Film
+    pub time: f32 = 0.0
+    /// The shot, and how long it has lasted.
+    pub shot: u64 = 0
+    pub since: f32 = 0.0
+    pub done: bool = false
+    priv next_cue: Vec<bool> = []
+}
+
+@derive(Copy)
+pub struct FilmView {
+    pub eye: math.Vec3
+    pub look: math.Vec3
+    /// Degrees, or 0 for the game's own.
+    pub view: f32 = 0.0
+    /// How far it went over to the game's own camera, from 0 to 1.
+    pub home: f32 = 0.0
+}
+
+pub fn Playing.new(film: Film) -> Playing {
+    let waits: Vec<bool> = []
+    for _ in film.cues { waits.push(true) }
+    Playing { film: film.clone(), next_cue: move waits }
+}
+
+/// Goes on by a step. Returns what happens now. `holds` says whether the conditions in the film are true.
+pub fn Playing.step(mut p: Playing, holds: |str| -> bool) -> Vec<str> {
+    if p.done { return [] }
+    p.time += STEP
+    p.since += STEP
+    let due: Vec<str> = []
+    for n in 0..p.film.cues.len() { if p.next_cue[n] && p.film.cues[n].t <= p.time {
+        p.next_cue[n] = false
+        if holds(p.film.cues[n].cond) { due.push(p.film.cues[n].does.clone()) }
+    } }
+    let s = p.film.shots[p.shot].clone()
+    if p.since >= s.seconds {
+        if s.until.len() == 0 || holds(s.until) {
+            if p.shot + 1 < p.film.shots.len() {
+                p.shot += 1
+                p.since = 0.0
+            } else { p.done = true }
+        } else {
+            // The clock waits with it, so that later keys and events keep their distance.
+            p.time -= STEP
+        }
+    }
+    move due
+}
+
+/// Jumps to the end. Returns every event that had not happened yet, because what they change still counts.
+pub fn Playing.skip(mut p: Playing, holds: |str| -> bool) -> Vec<str> {
+    let due: Vec<str> = []
+    for n in 0..p.film.cues.len() { if p.next_cue[n] {
+        p.next_cue[n] = false
+        if holds(p.film.cues[n].cond) { due.push(p.film.cues[n].does.clone()) }
+    } }
+    p.done = true
+    move due
+}
+
+priv fn place_of(v: Vec<f32>, other: math.Vec3) -> math.Vec3 { if v.len() == 3 { math.Vec3.new(v[0], v[1], v[2]) } else { other } }
+
+priv fn ease(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+/// Where the camera is now. A shot that goes `home` starts where the one before ended, if it has no place of its own.
+pub fn Playing.view(p: Playing) -> FilmView {
+    let s = p.film.shots[p.shot].clone()
+    let t = std.num.clamp<f32>(p.since / s.seconds, 0.0, 1.0)
+    let k = if s.even { t } else { ease(t) }
+    let (from, look) = { let (a, b) = (math.Vec3.ZERO, math.Vec3.ZERO); let n = p.shot; for i in 0..n + 1 { let o = p.film.shots[i].clone(); if o.from.len() == 3 || o.look.len() == 3 { a = place_of(if i < n && o.to.len() == 3 { o.to } else { o.from }, a); b = place_of(if i < n && o.look_to.len() == 3 { o.look_to } else { o.look }, b) } }; (a, b) }
+    let (to, look_to) = (place_of(s.to, from), place_of(s.look_to, look))
+    let eye = from.add(to.sub(from).scale(k))
+    let at = look.add(look_to.sub(look).scale(k))
+    if s.shake > 0.0 {
+        let w = p.time
+        let j = math.Vec3.new(std.f32.sin(w * 31.0) + std.f32.sin(w * 53.0), std.f32.sin(w * 43.0) + std.f32.sin(w * 67.0), std.f32.sin(w * 37.0)).scale(s.shake * 0.5)
+        eye = eye.add(j)
+        at = at.add(j.scale(0.4))
+    }
+    FilmView { eye, look: at, view: if s.view_to > 0.0 { s.view + (s.view_to - s.view) * k } else { s.view }, home: if s.home { k } else { 0.0 } }
+}
+
+priv fn Playing.track(p: Playing, name: str) -> Option<u64> {
+    for n in 0..p.film.tracks.len() { if p.film.tracks[n].name == name { return .Some(n) } }
+    .None
+}
+
+/// The place and the turn, in radians, of a track now, or nothing before its first key and for a name that is not there.
+pub fn Playing.place(p: Playing, name: str) -> Option<(math.Vec3, f32)> {
+    let .Some(n) = p.track(name) else { return .None }
+    let keys = p.film.tracks[n].keys.clone()
+    if p.time < keys[0].t { return .None }
+    let (at, turn, was) = (math.Vec3.ZERO, 0.0f32, 0.0f32)
+    for k in keys {
+        let (next, face) = (place_of(k.at, at), (k.turn ?? turn * 57.29578) * 0.017453292)
+        if k.t > p.time {
+            if k.cut { break }
+            let t = (p.time - was) / (k.t - was)
+            let (s, c) = std.f32.sin_cos(face - turn)
+            return .Some((at.add(next.sub(at).scale(t)), turn + std.f32.atan2(s, c) * ease(t)))
+        }
+        at = next
+        turn = face
+        was = k.t
+    }
+    .Some((at, turn))
+}
+
+/// How strong a track is now, such as a light. 0 before its first key, and for a name that is not there.
+pub fn Playing.value(p: Playing, name: str) -> f32 {
+    let .Some(n) = p.track(name) else { return 0.0 }
+    let (now, was) = (0.0f32, 0.0f32)
+    for k in p.film.tracks[n].keys {
+        let next = k.value ?? now
+        if k.t > p.time {
+            if was == 0.0 && p.film.tracks[n].keys[0].t > p.time { return 0.0 }
+            return if k.cut { now } else { now + (next - now) * (p.time - was) / (k.t - was) }
+        }
+        now = next
+        was = k.t
+    }
+    now
+}
+
+/// The animation of a track now.
+pub fn Playing.clip(p: Playing, name: str) -> str {
+    let .Some(n) = p.track(name) else { return "" }
+    let now = ""
+    for k in p.film.tracks[n].keys { if k.t <= p.time && k.clip.len() > 0 { now = k.clip.clone() } }
+    now
+}

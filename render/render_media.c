@@ -39,11 +39,13 @@
 #define RATE 48000
 #define MAX_SOUNDS 512
 #define MAX_VOICES 64
+// How much louder or quieter a layer gets with each sample: all the way in about two seconds.
+#define GLIDE (1.0f / (2 * RATE))
 
 uint32_t render_texture(const uint8_t *pixels, size_t size, int32_t w, int32_t h, int32_t pixelated);
 
 typedef struct { float *samples; uint32_t frames; } Sound;
-typedef struct { uint32_t sound; double at, step; float left, right; bool loop, music; } Voice;
+typedef struct { uint32_t sound; double at, step; float left, right; bool loop, music; int layer; float want_left, want_right; } Voice;
 
 static struct {
     SDL_AudioStream *stream;
@@ -325,6 +327,17 @@ static void mix(float *out, uint32_t frames) {
         const Sound *s = &A.sounds[p->sound - 1];
         float left = p->left * A.volume, right = p->right * A.volume;
         for (uint32_t i = 0; i < frames; i++) {
+            if (p->layer) {
+                // Layers glide to how loud they should be.
+                p->left += SDL_clamp(p->want_left - p->left, -GLIDE, GLIDE);
+                p->right += SDL_clamp(p->want_right - p->right, -GLIDE, GLIDE);
+                left = p->left * A.volume;
+                right = p->right * A.volume;
+                if (p->want_left == 0 && p->want_right == 0 && p->left == 0 && p->right == 0) {
+                    p->sound = 0;
+                    break;
+                }
+            }
             if (p->at >= s->frames) {
                 if (!p->loop) {
                     p->sound = 0;
@@ -405,6 +418,32 @@ int32_t render_play(uint32_t sound, float volume, float pitch, float pan, int32_
     }
     unlock();
     return started;
+}
+
+// One of the sounds that go on all the time, such as rain, a humming room or music. Each has a layer, from 1. Another sound
+// on the same layer fades in while the old one fades out, and sound 0 or volume 0 lets it fade away.
+int32_t render_layer(int32_t layer, uint32_t sound, float volume, float pan) {
+    if (layer < 1 || sound > A.sound_count || !isfinite(volume) || !isfinite(pan)) return 0;
+    volume = SDL_clamp(volume, 0.0f, 4.0f);
+    pan = SDL_clamp(pan, -1.0f, 1.0f);
+    float left = volume * SDL_min(1.0f, 1.0f - pan), right = volume * SDL_min(1.0f, 1.0f + pan);
+    bool goes_on = false;
+    lock();
+    for (int i = 0; i < MAX_VOICES; i++) {
+        Voice *p = &A.voices[i];
+        if (p->sound == 0 || p->layer != layer) continue;
+        bool same = p->sound == sound && !goes_on;
+        p->want_left = same ? left : 0;
+        p->want_right = same ? right : 0;
+        goes_on = goes_on || same;
+    }
+    for (int i = 0; i < MAX_VOICES && !goes_on && sound && volume > 0; i++) {
+        if (A.voices[i].sound != 0) continue;
+        A.voices[i] = (Voice){ .sound = sound, .step = 1, .loop = true, .layer = layer, .want_left = left, .want_right = right };
+        goes_on = true;
+    }
+    unlock();
+    return goes_on || sound == 0 || volume == 0;
 }
 
 void render_stop_music(void) {
